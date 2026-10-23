@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -210,15 +211,30 @@ namespace WinNoDisk
         public static void Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
-            PrintBanner();
 
-            bool isAdmin = IsRunningAsAdmin();
-            if (!isAdmin)
+            if (!IsRunningAsAdmin())
             {
-                PrintColored("[AVISO] O programa está executando SEM privilégios de Administrador.\n" +
-                             "Para obter a tabela de partições de baixo nível e ler o Setor 0 de \\\\.\\PhysicalDrive,\n" +
-                             "recomenda-se executar o terminal como Administrador.\n", ConsoleColor.Yellow);
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = Process.GetCurrentProcess().MainModule.FileName,
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        Arguments = (args != null && args.Length > 0) ? string.Join(" ", args) : ""
+                    };
+                    Process.Start(psi);
+                    return;
+                }
+                catch
+                {
+                    PrintColored("\n[ACESSO NEGADO] O WinNoDisk EXIGE privilégios de Administrador para ser executado.", ConsoleColor.Red);
+                    PrintColored("A solicitação de elevação UAC foi recusada ou falhou. Execute o terminal como Administrador.\n", ConsoleColor.Yellow);
+                    return;
+                }
             }
+
+            PrintBanner();
 
             Console.WriteLine("Escaneando volumes do Windows para mapeamento de discos...");
             List<VolumeMapping> volumeMappings = DiscoverVolumeMappings();

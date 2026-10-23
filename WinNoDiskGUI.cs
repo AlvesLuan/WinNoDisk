@@ -441,6 +441,8 @@ namespace WinNoDisk
         // Tab Inspector controls
         private ComboBox _cbDisks;
         private Button _btnRefresh;
+        private Button _btnCleanDiskInspector;
+        private Button _btnConvertInspector;
         private PartitionBarControl _partitionBar;
         private ListView _lvPartitions;
         private Label _lblDiskDetails;
@@ -453,6 +455,8 @@ namespace WinNoDisk
         private ComboBox _cbEditions;
         private Label _lblIsoInfo;
         private ComboBox _cbTargetDisks;
+        private Button _btnCleanDisk;
+        private Button _btnConvertDisk;
         private ComboBox _cbTargetSystemPart;
         private ComboBox _cbTargetEspPart;
         private CheckBox _chkKeepOldWindows;
@@ -622,7 +626,7 @@ namespace WinNoDisk
             _cbDisks = new ComboBox
             {
                 Location = new Point(15, 35),
-                Width = 720,
+                Width = 430,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(40, 40, 60),
                 ForeColor = Color.White,
@@ -634,8 +638,8 @@ namespace WinNoDisk
             _btnRefresh = new Button
             {
                 Text = "Recarregar",
-                Size = new Size(110, 30),
-                Location = new Point(745, 34),
+                Size = new Size(100, 30),
+                Location = new Point(455, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(52, 152, 219),
                 ForeColor = Color.White,
@@ -644,6 +648,36 @@ namespace WinNoDisk
             _btnRefresh.FlatAppearance.BorderSize = 0;
             _btnRefresh.Click += (s, e) => LoadDiskData();
             _tabInspector.Controls.Add(_btnRefresh);
+
+            _btnCleanDiskInspector = new Button
+            {
+                Text = "⚠️ Limpar HD",
+                Size = new Size(125, 30),
+                Location = new Point(565, 34),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(192, 57, 43),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            };
+            _btnCleanDiskInspector.FlatAppearance.BorderSize = 0;
+            _btnCleanDiskInspector.Click += (s, e) => CleanSelectedDisk(_cbDisks.SelectedItem as DiskInfo);
+            _tabInspector.Controls.Add(_btnCleanDiskInspector);
+
+            _btnConvertInspector = new Button
+            {
+                Text = "⚙️ Converter MBR/GPT",
+                Size = new Size(165, 30),
+                Location = new Point(700, 34),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(142, 68, 173),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+            };
+            _btnConvertInspector.FlatAppearance.BorderSize = 0;
+            _btnConvertInspector.Click += (s, e) => ConvertSelectedDisk(_cbDisks.SelectedItem as DiskInfo);
+            _tabInspector.Controls.Add(_btnConvertInspector);
 
             _lblDiskDetails = new Label
             {
@@ -796,13 +830,43 @@ namespace WinNoDisk
             _cbTargetDisks = new ComboBox
             {
                 Location = new Point(180, 32),
-                Width = 675,
+                Width = 370,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Color.FromArgb(40, 40, 60),
                 ForeColor = Color.White
             };
             _cbTargetDisks.SelectedIndexChanged += OnTargetDiskChanged;
             pnlStep2.Controls.Add(_cbTargetDisks);
+
+            _btnCleanDisk = new Button
+            {
+                Text = "⚠️ Limpar HD",
+                Location = new Point(560, 31),
+                Size = new Size(135, 28),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(192, 57, 43),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnCleanDisk.FlatAppearance.BorderSize = 0;
+            _btnCleanDisk.Click += (s, e) => CleanSelectedDisk(_cbTargetDisks.SelectedItem as DiskInfo);
+            pnlStep2.Controls.Add(_btnCleanDisk);
+
+            _btnConvertDisk = new Button
+            {
+                Text = "⚙️ Converter MBR/GPT",
+                Location = new Point(705, 31),
+                Size = new Size(150, 28),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(142, 68, 173),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnConvertDisk.FlatAppearance.BorderSize = 0;
+            _btnConvertDisk.Click += (s, e) => ConvertSelectedDisk(_cbTargetDisks.SelectedItem as DiskInfo);
+            pnlStep2.Controls.Add(_btnConvertDisk);
 
             var lblTargetSys = new Label { Text = "Partição do Windows (C:):", Location = new Point(15, 70), AutoSize = true };
             pnlStep2.Controls.Add(lblTargetSys);
@@ -1740,6 +1804,537 @@ namespace WinNoDisk
             }
         }
 
+        #region Disk Wipe & Partitioning Helpers (Triple Confirmation)
+
+        private void CleanSelectedDisk(DiskInfo disk)
+        {
+            if (!IsRunningAsAdmin())
+            {
+                MessageBox.Show("A limpeza e preparação de disco exigem privilégios de Administrador.\n\nClique no botão 'Executar como Administrador' no topo da janela.",
+                    "Permissão Necessária", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (disk == null)
+            {
+                MessageBox.Show("Por favor, selecione primeiro um disco na lista.", "Nenhum Disco Selecionado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // ==========================================
+            // PROTEÇÃO CRÍTICA DO SISTEMA OPERACIONAL
+            // ==========================================
+            string sysDrive = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\'); // e.g. "C:"
+            bool isCurrentSystemDisk = false;
+
+            foreach (var part in disk.Partitions)
+            {
+                foreach (var vol in part.Volumes)
+                {
+                    if (vol.DriveLetter.Equals(sysDrive, StringComparison.OrdinalIgnoreCase))
+                    {
+                        isCurrentSystemDisk = true;
+                        break;
+                    }
+                }
+                if (isCurrentSystemDisk) break;
+            }
+
+            if (isCurrentSystemDisk)
+            {
+                MessageBox.Show(
+                    string.Format(
+                        "🛑 OPERAÇÃO BLOQUEADA POR SEGURANÇA MÁXIMA!\n\n" +
+                        "O disco selecionado (Disco {0}) contém a partição do sistema operacional ativo ({1}).\n\n" +
+                        "O WinNoDisk bloqueia terminantemente a limpeza do disco onde o Windows está rodando, pois isso causaria falha crítica imediata do computador.\n\n" +
+                        "💡 Dica: Se você deseja reinstalar o Windows neste disco ({1}), não é necessário limpá-lo manualmente! Basta selecionar a ISO e usar o botão 'Preparar PreOS e Reiniciar' abaixo.",
+                        disk.DiskNumber, sysDrive),
+                    "Disco do Sistema Protegido",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Stop);
+                return;
+            }
+
+            // ==========================================
+            // CONFIRMAÇÃO 1 DE 3
+            // ==========================================
+            string msg1 = string.Format(
+                "⚠️ ATENÇÃO EXTREMA - CONFIRMAÇÃO [1 de 3]:\n\n" +
+                "Você solicitou a LIMPEZA TOTAL do seguinte disco:\n\n" +
+                "  • Disco Físico: Disco {0}\n" +
+                "  • Dispositivo: {1} {2}\n" +
+                "  • Capacidade: {3}\n" +
+                "  • Barramento: {4}\n" +
+                "  • Partições atuais: {5} partição(ões)\n\n" +
+                "Esta operação executará o comando 'clean' e APAGARÁ TODAS as partições, arquivos e dados deste disco!\n\n" +
+                "Deseja iniciar o processo de confirmação? (Confirmação 1 de 3)",
+                disk.DiskNumber,
+                disk.Vendor,
+                disk.Product,
+                FormatBytes(disk.TotalSizeBytes),
+                disk.BusType,
+                disk.Partitions.Count
+            );
+
+            var res1 = MessageBox.Show(msg1, "Confirmação [1 de 3] - Atenção Extrema", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (res1 != DialogResult.Yes)
+            {
+                LogText("Operação de limpeza cancelada na confirmação 1.");
+                return;
+            }
+
+            // ==========================================
+            // CONFIRMAÇÃO 2 DE 3 (Janela anterior fecha, abre esta)
+            // ==========================================
+            string msg2 = string.Format(
+                "🛑 PERDA IRREVERSÍVEL DE DADOS - CONFIRMAÇÃO [2 de 3]:\n\n" +
+                "SEGUNDO AVISO DE SEGURANÇA:\n\n" +
+                "Esta operação é 100% IRREVERSÍVEL!\n\n" +
+                "Todos os dados gravados no Disco {0} ({1} {2}) serão PERDIDOS PERMANENTEMENTE e a tabela de partições será destruída.\n\n" +
+                "Você verificou e tem ABSOLUTA CERTEZA de que escolheu o disco correto?\n\n" +
+                "Deseja fechar esta janela e avançar para a confirmação final? (Confirmação 2 de 3)",
+                disk.DiskNumber,
+                disk.Vendor,
+                disk.Product
+            );
+
+            var res2 = MessageBox.Show(msg2, "Confirmação [2 de 3] - Perda Irreversível de Dados", MessageBoxButtons.YesNo, MessageBoxIcon.Stop, MessageBoxDefaultButton.Button2);
+            if (res2 != DialogResult.Yes)
+            {
+                LogText("Operação de limpeza cancelada na confirmação 2.");
+                return;
+            }
+
+            // ==========================================
+            // CONFIRMAÇÃO 3 DE 3 (Janela anterior fecha, abre esta)
+            // ==========================================
+            string msg3 = string.Format(
+                "❓ CONFIRMAÇÃO FINAL DEFINITIVA - CONFIRMAÇÃO [3 de 3]:\n\n" +
+                "ESTA É A SUA ÚLTIMA CHANCE DE DESISTIR!\n\n" +
+                "Ao clicar em [SIM], o WinNoDisk executará a limpeza imediata do Disco {0}, convertendo-o para GPT e criando a partição EFI (100MB FAT32) + partição primária de sistema (NTFS) pronta para receber o Windows.\n\n" +
+                "• Clique em [SIM] para EXECUTAR A LIMPEZA E FORMATAÇÃO AGORA.\n" +
+                "• Clique em [NÃO] para ABORTAR e manter seus dados intactos.",
+                disk.DiskNumber
+            );
+
+            var res3 = MessageBox.Show(msg3, "Confirmação [3 de 3] - Confirmação Definitiva", MessageBoxButtons.YesNo, MessageBoxIcon.Exclamation, MessageBoxDefaultButton.Button2);
+            if (res3 != DialogResult.Yes)
+            {
+                LogText("Operação de limpeza cancelada na confirmação final (3).");
+                return;
+            }
+
+            // Executar limpeza e particionamento
+            ExecuteDiskClean(disk);
+        }
+
+        private void ExecuteDiskClean(DiskInfo disk)
+        {
+            Cursor = Cursors.WaitCursor;
+            if (_btnCleanDisk != null) _btnCleanDisk.Enabled = false;
+            if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = false;
+
+            LogText("\n=======================================================");
+            LogText(string.Format("Iniciando limpeza e preparação do Disco {0} via Diskpart...", disk.DiskNumber));
+            LogText("=======================================================");
+
+            new Thread(() =>
+            {
+                try
+                {
+                    string scriptFile = Path.Combine(Path.GetTempPath(), string.Format("win_nodisk_clean_{0}_{1}.txt", disk.DiskNumber, Guid.NewGuid().ToString("N").Substring(0, 8)));
+                    var sb = new StringBuilder();
+                    sb.AppendLine(string.Format("select disk {0}", disk.DiskNumber));
+                    sb.AppendLine("online disk noerr");
+                    sb.AppendLine("attributes disk clear readonly noerr");
+                    sb.AppendLine("clean");
+                    sb.AppendLine("convert gpt");
+                    sb.AppendLine("create partition efi size=100");
+                    sb.AppendLine("format quick fs=fat32 label=\"ESP\"");
+                    sb.AppendLine("create partition msr size=16 noerr");
+                    sb.AppendLine("create partition primary");
+                    sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
+                    sb.AppendLine("assign");
+
+                    File.WriteAllText(scriptFile, sb.ToString(), Encoding.ASCII);
+
+                    string output = RunCommand("diskpart.exe", string.Format("/s \"{0}\"", scriptFile));
+
+                    try { File.Delete(scriptFile); } catch { }
+
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
+                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+
+                        LogText("Saída do Diskpart:\n" + output.Trim());
+
+                        bool success = output.IndexOf("DiskPart succeeded", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       output.IndexOf("com êxito", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       output.IndexOf("formatou com êxito o volume", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        if (success)
+                        {
+                            LogText(string.Format("Disco {0} limpo, convertido para GPT e particionado com sucesso!", disk.DiskNumber));
+                            MessageBox.Show(
+                                string.Format(
+                                    "O Disco {0} foi completamente limpo e preparado com sucesso!\n\n" +
+                                    "Estrutura criada:\n" +
+                                    "• Tabela de Partições: GPT\n" +
+                                    "• Partição 1: EFI System Partition (100 MB FAT32)\n" +
+                                    "• Partição 2: Microsoft Reserved (16 MB MSR)\n" +
+                                    "• Partição 3: Windows (NTFS com letra de unidade atribuída)\n\n" +
+                                    "O disco está 100% pronto para receber a instalação do Windows!",
+                                    disk.DiskNumber),
+                                "Limpeza Concluída com Sucesso",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            LogText("[AVISO] O comando Diskpart foi executado, mas retornos inesperados foram detectados. Verifique o log.");
+                            MessageBox.Show(
+                                "O comando foi executado. Verifique os detalhes retornados pelo Diskpart:\n\n" + output,
+                                "Resultado da Operação",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+
+                        // Recarregar os discos em ambas as abas
+                        LoadDiskData();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
+                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+
+                        LogText("[ERRO CRÍTICO] Falha ao executar Diskpart: " + ex.Message);
+                        MessageBox.Show("Falha ao executar limpeza do disco: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            }).Start();
+        }
+
+        #region Disk Conversion Helpers (MBR / GPT)
+
+        private void ConvertSelectedDisk(DiskInfo disk)
+        {
+            if (!IsRunningAsAdmin())
+            {
+                MessageBox.Show("A conversão da tabela de partições do disco exige privilégios de Administrador.\n\nClique no botão 'Executar como Administrador' no topo da janela.",
+                    "Permissão Necessária", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (disk == null)
+            {
+                MessageBox.Show("Por favor, selecione primeiro um disco na lista.", "Nenhum Disco Selecionado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // ==========================================
+            // VERIFICAÇÃO DO DISCO DO SISTEMA ATIVO
+            // ==========================================
+            string sysDrive = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\'); // e.g. "C:"
+            bool isCurrentSystemDisk = false;
+
+            foreach (var part in disk.Partitions)
+            {
+                foreach (var vol in part.Volumes)
+                {
+                    if (vol.DriveLetter.Equals(sysDrive, StringComparison.OrdinalIgnoreCase))
+                    {
+                        isCurrentSystemDisk = true;
+                        break;
+                    }
+                }
+                if (isCurrentSystemDisk) break;
+            }
+
+            if (isCurrentSystemDisk)
+            {
+                if (disk.IsGpt)
+                {
+                    MessageBox.Show(
+                        string.Format(
+                            "🛑 OPERAÇÃO BLOQUEADA POR SEGURANÇA!\n\n" +
+                            "O disco selecionado (Disco {0}) contém a instalação atual do Windows em execução ({1}) em modo UEFI/GPT.\n\n" +
+                            "Converter o disco do sistema ativo para MBR destruiria imediatamente os arquivos de inicialização do Windows e tornaria o computador inoperante.\n\n" +
+                            "Por motivos de segurança, o WinNoDisk não permite converter o disco do sistema ativo para MBR.",
+                            disk.DiskNumber, sysDrive),
+                        "Disco do Sistema Ativo (GPT)",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Stop);
+                    return;
+                }
+                else
+                {
+                    // Disco do sistema é MBR: oferecer MBR2GPT oficial não-destrutivo!
+                    var mbr2gptPrompt = MessageBox.Show(
+                        string.Format(
+                            "DISCO DO SISTEMA ATIVO DETECTADO (MBR):\n\n" +
+                            "O Disco {0} contém o Windows ativo ({1}) no padrão legado MBR.\n\n" +
+                            "Deseja tentar a conversão NÃO-DESTRUTIVA para GPT utilizando o utilitário oficial da Microsoft (MBR2GPT)?\n\n" +
+                            "• MBR2GPT preservará todos os seus arquivos, criará a partição EFI e converterá a tabela de partições.\n" +
+                            "• Certifique-se de que sua placa-mãe suporta boot UEFI antes de prosseguir.\n\n" +
+                            "Deseja iniciar a conversão do sistema via MBR2GPT?",
+                            disk.DiskNumber, sysDrive),
+                        "Conversão Não-Destrutiva MBR2GPT",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+
+                    if (mbr2gptPrompt == DialogResult.Yes)
+                    {
+                        ExecuteMbr2Gpt(disk);
+                    }
+                    return;
+                }
+            }
+
+            // ==========================================
+            // DISCO SECUNDÁRIO / EXTERNO
+            // ==========================================
+            string currentStyle = disk.IsGpt ? "GPT" : "MBR";
+            string targetStyle = disk.IsGpt ? "MBR" : "GPT";
+
+            string descInfo = (targetStyle == "GPT")
+                ? "• Vantagens do GPT: Padrão moderno (UEFI), suporta discos > 2 TB, até 128 partições, maior confiabilidade."
+                : "• Características do MBR: Padrão legado (BIOS clássico), limitado a 2 TB e até 4 partições primárias.";
+
+            string confirmMsg = string.Format(
+                "CONVERSÃO DE DISCO: [{0} ➔ {1}]\n\n" +
+                "Você selecionou para conversão o Disco {2}:\n" +
+                "• Dispositivo: {3} {4}\n" +
+                "• Capacidade: {5}\n" +
+                "• Tabela Atual: {0}\n" +
+                "• Tabela de Destino: {1}\n\n" +
+                "{6}\n\n" +
+                "⚠️ ATENÇÃO: Para converter a tabela de partições, as partições atuais serão limpas e o disco será reestruturado em {1}.\n\n" +
+                "Deseja prosseguir com a conversão para {1}?",
+                currentStyle, targetStyle, disk.DiskNumber, disk.Vendor, disk.Product, FormatBytes(disk.TotalSizeBytes), descInfo
+            );
+
+            var res1 = MessageBox.Show(confirmMsg, string.Format("Converter Disco {0} para {1}", disk.DiskNumber, targetStyle), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (res1 != DialogResult.Yes)
+            {
+                LogText("Conversão de disco cancelada pelo usuário.");
+                return;
+            }
+
+            // Opção de particionamento automático
+            string partPrompt = string.Format(
+                "ESTRUTURA DE PARTIÇÕES:\n\n" +
+                "Após converter o Disco {0} para {1}, deseja que o WinNoDisk crie automaticamente as partições formatadas prontas para uso?\n\n" +
+                "• [SIM] = Converter para {1} e já criar partição formatada pronta (com letra de unidade)\n" +
+                "• [NÃO] = Apenas converter para {1} (deixar o disco como espaço não-alocado vazio)\n" +
+                "• [CANCELAR] = Abortar toda a operação",
+                disk.DiskNumber, targetStyle
+            );
+
+            var resPart = MessageBox.Show(partPrompt, "Configuração de Partições", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (resPart == DialogResult.Cancel)
+            {
+                LogText("Operação de conversão abortada.");
+                return;
+            }
+
+            bool autoPartition = (resPart == DialogResult.Yes);
+
+            ExecuteDiskConversion(disk, targetStyle, autoPartition);
+        }
+
+        private void ExecuteDiskConversion(DiskInfo disk, string targetStyle, bool autoPartition)
+        {
+            Cursor = Cursors.WaitCursor;
+            if (_btnConvertDisk != null) _btnConvertDisk.Enabled = false;
+            if (_btnConvertInspector != null) _btnConvertInspector.Enabled = false;
+            if (_btnCleanDisk != null) _btnCleanDisk.Enabled = false;
+            if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = false;
+
+            LogText("\n=======================================================");
+            LogText(string.Format("Iniciando conversão do Disco {0} para {1} via Diskpart...", disk.DiskNumber, targetStyle));
+            LogText("=======================================================");
+
+            new Thread(() =>
+            {
+                try
+                {
+                    string scriptFile = Path.Combine(Path.GetTempPath(), string.Format("win_nodisk_convert_{0}_{1}.txt", disk.DiskNumber, Guid.NewGuid().ToString("N").Substring(0, 8)));
+                    var sb = new StringBuilder();
+                    sb.AppendLine(string.Format("select disk {0}", disk.DiskNumber));
+                    sb.AppendLine("online disk noerr");
+                    sb.AppendLine("attributes disk clear readonly noerr");
+                    sb.AppendLine("clean");
+
+                    if (targetStyle.Equals("GPT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sb.AppendLine("convert gpt");
+                        if (autoPartition)
+                        {
+                            sb.AppendLine("create partition efi size=100");
+                            sb.AppendLine("format quick fs=fat32 label=\"ESP\"");
+                            sb.AppendLine("create partition msr size=16 noerr");
+                            sb.AppendLine("create partition primary");
+                            sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
+                            sb.AppendLine("assign");
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine("convert mbr");
+                        if (autoPartition)
+                        {
+                            sb.AppendLine("create partition primary");
+                            sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
+                            sb.AppendLine("active");
+                            sb.AppendLine("assign");
+                        }
+                    }
+
+                    File.WriteAllText(scriptFile, sb.ToString(), Encoding.ASCII);
+
+                    string output = RunCommand("diskpart.exe", string.Format("/s \"{0}\"", scriptFile));
+
+                    try { File.Delete(scriptFile); } catch { }
+
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
+                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
+                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+
+                        LogText("Saída do Diskpart:\n" + output.Trim());
+
+                        bool success = output.IndexOf("DiskPart succeeded", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       output.IndexOf("com êxito", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                       output.IndexOf("converteu com êxito", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                        if (success)
+                        {
+                            LogText(string.Format("Disco {0} convertido para {1} com sucesso!", disk.DiskNumber, targetStyle));
+                            string partMsg = autoPartition
+                                ? (targetStyle == "GPT"
+                                    ? "\n\nEstrutura de partições criada:\n• Partição 1: EFI System Partition (100 MB FAT32)\n• Partição 2: MSR (16 MB)\n• Partição 3: Windows (NTFS com letra de unidade)"
+                                    : "\n\nEstrutura de partições criada:\n• Partição 1: Primária Ativa / Bootável (NTFS com letra de unidade)")
+                                : "\n\nO disco foi convertido e mantido como espaço não-alocado (vazio).";
+
+                            MessageBox.Show(
+                                string.Format("O Disco {0} foi convertido para {1} com sucesso!{2}", disk.DiskNumber, targetStyle, partMsg),
+                                "Conversão Concluída",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            LogText("[AVISO] O Diskpart retornou avisos. Verifique a saída no log.");
+                            MessageBox.Show("Comando executado. Detalhes:\n\n" + output, "Resultado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+
+                        // Recarregar os discos
+                        LoadDiskData();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
+                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
+                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+
+                        LogText("[ERRO CRÍTICO] Falha na conversão: " + ex.Message);
+                        MessageBox.Show("Falha ao converter disco: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            }).Start();
+        }
+
+        private void ExecuteMbr2Gpt(DiskInfo disk)
+        {
+            Cursor = Cursors.WaitCursor;
+            if (_btnConvertDisk != null) _btnConvertDisk.Enabled = false;
+            if (_btnConvertInspector != null) _btnConvertInspector.Enabled = false;
+
+            LogText("\n=======================================================");
+            LogText(string.Format("Iniciando MBR2GPT no Disco do Sistema {0}...", disk.DiskNumber));
+            LogText("=======================================================");
+
+            new Thread(() =>
+            {
+                try
+                {
+                    string output = RunCommand("mbr2gpt.exe", string.Format("/convert /disk:{0} /allowFullOS", disk.DiskNumber));
+
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
+                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+
+                        LogText("Saída do MBR2GPT:\n" + output.Trim());
+
+                        if (output.IndexOf("Conversion completed successfully", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            output.IndexOf("sucesso", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            LogText("Conversão MBR2GPT concluída com sucesso!");
+                            MessageBox.Show(
+                                "A conversão do disco do sistema para GPT foi concluída com sucesso!\n\n" +
+                                "IMPORTANTE: Antes de reiniciar, certifique-se de configurar a BIOS/Firmware da sua placa-mãe para o modo UEFI em vez de Legacy BIOS.",
+                                "MBR2GPT Concluído",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            LogText("[AVISO] Verifique a saída do MBR2GPT acima.");
+                            MessageBox.Show("Resultado do MBR2GPT:\n\n" + output, "MBR2GPT", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+
+                        LoadDiskData();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Invoke(new Action(() =>
+                    {
+                        Cursor = Cursors.Default;
+                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
+                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+
+                        LogText("[ERRO] Falha ao executar MBR2GPT: " + ex.Message);
+                        MessageBox.Show("Erro ao executar MBR2GPT: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            }).Start();
+        }
+
+        #endregion
+
+        private void LogText(string text)
+        {
+            if (_rtbLog != null && !_rtbLog.IsDisposed)
+            {
+                if (_rtbLog.InvokeRequired)
+                {
+                    _rtbLog.Invoke(new Action(() => LogText(text)));
+                    return;
+                }
+                _rtbLog.AppendText(text + "\n");
+                _rtbLog.ScrollToCaret();
+            }
+        }
+
+        #endregion
+
         #endregion
 
         #region Scanning & Inspector Helpers
@@ -2207,8 +2802,40 @@ namespace WinNoDisk
         #endregion
 
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
+            if (!IsRunningAsAdmin())
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = Application.ExecutablePath,
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        Arguments = (args != null && args.Length > 0) ? string.Join(" ", args) : ""
+                    };
+                    Process.Start(psi);
+                }
+                catch (Win32Exception)
+                {
+                    MessageBox.Show(
+                        "O WinNoDisk requer privilégios de Administrador para acessar discos físicos e gerenciar partições.\n\nO aplicativo não pode ser iniciado sem permissão administrativa.",
+                        "Privilégio de Administrador Obrigatório",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        "Falha ao solicitar privilégios de Administrador:\n" + ex.Message,
+                        "Erro UAC",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+                return;
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new WinNoDiskGUI());

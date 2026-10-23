@@ -73,5 +73,45 @@ build.bat
 
 ---
 
-## 🔒 Segurança Garantida
-Os binários operam **100% em modo somente-leitura**. Nenhuma chamada de escrita (`WriteFile`), alteração de setor, modificação de MBR/GPT ou formatação de volume é executada.
+## 💿 Funcionalidades do Instalador Autônomo
+
+O WinNoDisk possui agora a aba **"💿 Reinstalar Windows (PreOS)"** com assistente em 3 etapas:
+
+1. **Seleção e Inspeção de Imagem (ISO / WIM / ESD):**
+   - Monta a ISO e extrai automaticamente a lista de edições (Home, Pro, Enterprise), arquitetura e tamanho via DISM.
+2. **Seleção de Disco e Partições de Destino:**
+   - Detecta automaticamente se o destino é o disco `C:` atual (modo PreOS Ramdisk) ou um disco secundário (modo Implantação Direta).
+   - Suporte à preservação de arquivos em `Windows.old` ou instalação limpa.
+3. **⚠️ Botão "Limpar HD" com Confirmação Tripla de Segurança:**
+   - Permite zerar completamente um disco secundário selecionado sem precisar usar pendrive ou o Gerenciador de Discos (`diskmgmt.msc`).
+   - **Proteção do Sistema Operacional:** O WinNoDisk bloqueia automaticamente e de forma irrecusável qualquer tentativa de limpar o disco que contém o Windows ativo (`C:`).
+   - **Confirmação Tripla Modal:** Exige 3 janelas de diálogo consecutivas e independentes (cada janela fecha antes da próxima abrir):
+     1. *Aviso Extremo:* Detalhes do disco, capacidade e perda total de partições.
+     2. *Perda Irreversível:* Alerta crítico em vermelho confirmando que os dados não poderão ser recuperados.
+     3. *Confirmação Definitiva:* Confirmação final para disparar o comando.
+   - **Preparação Automática para Windows:** Executa o `diskpart` com `clean`, converte para `GPT`, cria a partição `EFI` (100MB FAT32), `MSR` (16MB) e `Primary` (NTFS com letra atribuída), deixando o disco 100% pronto para a instalação imediata!
+
+4. **⚙️ Botão "Converter MBR/GPT":**
+   - Disponível tanto no **Inspetor de Discos** quanto na **Etapa 2 do Instalador** (ao lado de Limpar HD).
+   - **Conversão Inteligente Bidirecional:**
+     - Se o disco for **MBR**, sugere conversão para **GPT** (padrão moderno UEFI, suporte a discos > 2 TB e até 128 partições).
+     - Se o disco for **GPT**, sugere conversão para **MBR** (padrão legado BIOS, até 2 TB e 4 partições primárias).
+   - **Proteção do Sistema e Suporte a MBR2GPT:**
+     - Se o disco for o sistema ativo (`C:`) em GPT: bloqueia a conversão para MBR para evitar que o Windows deixe de inicializar.
+     - Se o disco for o sistema ativo (`C:`) em MBR: oferece a conversão **não-destrutiva oficial via `mbr2gpt.exe /convert /disk:X /allowFullOS`**, permitindo migrar de BIOS Legado para UEFI sem formatar.
+   - **Opção de Particionamento Automático (Discos Secundários):**
+     - Permite escolher entre apenas converter a tabela (deixando espaço não-alocado) ou já criar a partição pronta formatada:
+       - No padrão **GPT**: cria partição `EFI` (100MB FAT32) + `MSR` (16MB) + `Primary` (NTFS) com letra atribuída.
+       - No padrão **MBR**: cria partição `Primary` (NTFS), marca como **Ativa/Bootável** e atribui letra de unidade.
+
+---
+
+## 🔒 Segurança e Integridade
+- **Execução Obrigatória como Administrador:** Ambos os executáveis (`WinNoDiskGUI.exe` e `WinNoDisk.exe`) possuem o manifesto de aplicação incorporado (`app.manifest`) com `requestedExecutionLevel level="requireAdministrator"`. O Windows exibe nativamente o ícone de escudo do UAC e solicita elevação ao abrir. Se executado por atalhos ou scripts não-elevados, o método `Main()` intercepta e dispara automaticamente a elevação UAC (`runas`), impedindo a execução sem privilégios administrativos.
+- A aba **🔍 Inspetor de Discos** opera em modo **somente-leitura** para auditoria.
+- A limpeza de disco é estritamente restrita a discos secundários e exige **confirmação tripla** sequencial.
+- A conversão de tabela de partição possui verificação de integridade, bloqueio do sistema ativo GPT e integração com a ferramenta oficial **MBR2GPT**.
+- O disco do sistema ativo (`C:`) possui trava lógica inviolável de proteção contra formatação e corrupção acidental.
+
+
+
