@@ -3,8 +3,8 @@
 **WinNoDisk** é uma implementação limpa e autônoma desenvolvida a partir da engenharia reversa do fluxo de detecção de discos e partições do **WinToHDD** (analisado via Ghidra/REA).
 
 O projeto disponibiliza duas versões prontas para uso:
-1. **Versão Gráfica (`WinNoDiskGUI.exe`):** Interface visual moderna (Dark Theme) com mapa interativo proporcional de partições (estilo `CDiskLayoutCtrl` do WinToHDD / Gerenciador de Discos), seletor de discos com detecção de barramento (NVMe, SATA, USB), grade detalhada e botão de elevação UAC.
-2. **Versão Terminal (`WinNoDisk.exe`):** Utilitário rápido de linha de comando para diagnósticos, scripts e automação.
+1. **Aplicativo Principal (`WinNoDisk.exe`):** Interface visual moderna (Dark Theme) com mapa interativo proporcional de partições (estilo `CDiskLayoutCtrl` do WinToHDD / Gerenciador de Discos), seletor de discos com detecção de barramento (NVMe, SATA, USB), grade detalhada, assistente de reinstalação PreOS e botão de elevação UAC.
+2. **Utilitário de Terminal (`WinNoDiskCLI.exe`):** Utilitário complementar rápido de linha de comando para diagnósticos, scripts e automação.
 
 ---
 
@@ -13,21 +13,23 @@ O projeto disponibiliza duas versões prontas para uso:
 Ambos os programas já estão compilados e prontos para teste na pasta:
 📂 `C:\Users\Luan\.gemini\antigravity-ide\scratch\WinNoDisk\`
 
-### Opção 1: Interface Gráfica (GUI)
+### Opção 1: Aplicativo Principal (Interface Gráfica)
 Basta dar um duplo clique ou executar pelo terminal:
 ```cmd
-WinNoDiskGUI.exe
+WinNoDisk.exe
 ```
 * **O que você verá:**
   - Seletor suspenso com todos os discos físicos encontrados.
   - Cartão de detalhes do disco (Fabricante, Modelo, Barramento NVMe/SATA/USB, Capacidade em GB/bytes, Setor físico, MBR/GPT).
   - **Barra Visual Proporcional de Partições:** Partições coloridas por tipo (Verde = EFI/ESP, Laranja = MSR, Azul = Dados/Windows C:, Roxo = WinRE Recovery). Passe o mouse para ver o balão explicativo ou clique para focar na tabela.
   - Tabela completa de partições com offsets, tamanhos, sistemas de arquivos, letras de unidade mapeadas e espaço livre.
+  - Assistente completo de reinstalação autônoma do Windows (PreOS Ramdisk ou implantação direta).
   - Botão de elevação UAC ("Executar como Administrador") caso seja aberto como usuário comum.
 
 ### Opção 2: Linha de Comando (CLI)
+Abra o prompt como Administrador e execute:
 ```cmd
-WinNoDisk.exe
+WinNoDiskCLI.exe
 ```
 
 ---
@@ -107,7 +109,7 @@ O WinNoDisk possui agora a aba **"💿 Reinstalar Windows (PreOS)"** com assiste
 ---
 
 ## 🔒 Segurança e Integridade
-- **Execução Obrigatória como Administrador:** Ambos os executáveis (`WinNoDiskGUI.exe` e `WinNoDisk.exe`) possuem o manifesto de aplicação incorporado (`app.manifest`) com `requestedExecutionLevel level="requireAdministrator"`. O Windows exibe nativamente o ícone de escudo do UAC e solicita elevação ao abrir. Se executado por atalhos ou scripts não-elevados, o método `Main()` intercepta e dispara automaticamente a elevação UAC (`runas`), impedindo a execução sem privilégios administrativos.
+- **Execução Obrigatória como Administrador:** Ambos os executáveis (`WinNoDisk.exe` e `WinNoDiskCLI.exe`) possuem o manifesto de aplicação incorporado (`app.manifest`) com `requestedExecutionLevel level="requireAdministrator"`. O Windows exibe nativamente o ícone de escudo do UAC e solicita elevação ao abrir. Se executado por atalhos ou scripts não-elevados, o método `Main()` intercepta e dispara automaticamente a elevação UAC (`runas`), impedindo a execução sem privilégios administrativos.
 - A aba **🔍 Inspetor de Discos** opera em modo **somente-leitura** para auditoria.
 - A limpeza de disco é estritamente restrita a discos secundários e exige **confirmação tripla** sequencial.
 - A conversão de tabela de partição possui verificação de integridade, bloqueio do sistema ativo GPT e integração com a ferramenta oficial **MBR2GPT**.
