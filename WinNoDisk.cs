@@ -501,15 +501,15 @@ namespace WinNoDisk
                     out bytesReturned,
                     IntPtr.Zero);
 
-                if (ok && bytesReturned >= 28)
+                if (ok && bytesReturned >= 32)
                 {
-                    byte removableByte = Marshal.ReadByte(pOut, 6);
+                    byte removableByte = Marshal.ReadByte(pOut, 10);
                     info.IsRemovable = (removableByte != 0);
 
-                    uint vendorOffset = (uint)Marshal.ReadInt32(pOut, 8);
-                    uint productOffset = (uint)Marshal.ReadInt32(pOut, 12);
-                    uint revOffset = (uint)Marshal.ReadInt32(pOut, 16);
-                    uint serialOffset = (uint)Marshal.ReadInt32(pOut, 20);
+                    uint vendorOffset = (uint)Marshal.ReadInt32(pOut, 12);
+                    uint productOffset = (uint)Marshal.ReadInt32(pOut, 16);
+                    uint revOffset = (uint)Marshal.ReadInt32(pOut, 20);
+                    uint serialOffset = (uint)Marshal.ReadInt32(pOut, 24);
                     int busTypeVal = Marshal.ReadInt32(pOut, 28);
 
                     if (Enum.IsDefined(typeof(STORAGE_BUS_TYPE), busTypeVal))
@@ -791,6 +791,8 @@ namespace WinNoDisk
                 modelDesc = "Dispositivo de Armazenamento Genérico";
 
             Console.WriteLine("  * Modelo/Descrição : {0} (Rev: {1})", modelDesc, string.IsNullOrEmpty(disk.Revision) ? "N/A" : disk.Revision);
+            if (!string.IsNullOrEmpty(disk.SerialNumber))
+                Console.WriteLine("  * Número de Série  : {0}", disk.SerialNumber);
             Console.WriteLine("  * Barramento (Bus) : {0} | Removível: {1}", disk.BusType, disk.IsRemovable ? "SIM (USB/SD/Mídia)" : "NÃO (Fixo)");
             Console.WriteLine("  * Capacidade Total : {0} ({1:N0} bytes)", FormatBytes(disk.TotalSizeBytes), disk.TotalSizeBytes);
             Console.WriteLine("  * Geometria Fís.   : Setor: {0} bytes | Setores/Trilha: {1} | Trilhas/Cilindro: {2}",
