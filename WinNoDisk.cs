@@ -477,11 +477,12 @@ namespace WinNoDisk
         private ProgressBar _pbProgress;
         private RichTextBox _rtbLog;
 
-        private string _mountedIsoDriveLetter = null;
+        private string _mountedIsoPath = null;
         private string _discoveredInstallWimPath = null;
         private string _discoveredBootWimPath = null;
         private string _discoveredBootSdiPath = null;
         private BackgroundWorker _installWorker;
+        private bool _busy; // há uma operação em andamento: interface travada e fechamento bloqueado
 
         private class InstallParameters
         {
@@ -507,10 +508,22 @@ namespace WinNoDisk
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // Unmount ISO if mounted
-            if (!string.IsNullOrEmpty(_mountedIsoDriveLetter) && !string.IsNullOrEmpty(_txtIsoPath.Text))
+            // Fechar no meio de uma instalação ou limpeza deixaria o disco pela metade
+            if (_busy && e.CloseReason != CloseReason.TaskManagerClosing)
             {
-                DismountIso(_txtIsoPath.Text.Trim());
+                e.Cancel = true;
+                base.OnFormClosing(e);
+                if (e.CloseReason == CloseReason.UserClosing)
+                    MessageBox.Show("Há uma operação em andamento. Aguarde o término antes de fechar o WinNoDisk.",
+                        "Operação em Andamento", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            // Unmount ISO if mounted
+            if (_mountedIsoPath != null)
+            {
+                DismountIso(_mountedIsoPath);
+                _mountedIsoPath = null;
             }
             base.OnFormClosing(e);
         }
@@ -1015,80 +1028,76 @@ namespace WinNoDisk
 
         private void LoadImageDetails(string imagePath)
         {
+            // Esquece a imagem anterior por completo: nada dela pode ser usado com a nova.
             _cbEditions.Items.Clear();
+            _discoveredInstallWimPath = null;
+            _discoveredBootWimPath = null;
+            _discoveredBootSdiPath = null;
+            string previousIso = _mountedIsoPath;
+            _mountedIsoPath = null;
+
             _lblIsoInfo.Text = "Analisando imagem...";
             _lblIsoInfo.ForeColor = Color.Yellow;
-            Cursor = Cursors.WaitCursor;
+            SetBusy(true);
 
             new Thread(() =>
             {
-                string ext = Path.GetExtension(imagePath).ToLowerInvariant();
-                string wimToInspect = null;
+                string installPath = null, bootWimPath = null, bootSdiPath = null, mountedIso = null;
+                string error = null;
+                var editions = new List<WindowsEdition>();
 
-                if (ext == ".iso")
+                try
                 {
-                    // Dismount any prior
-                    if (!string.IsNullOrEmpty(_mountedIsoDriveLetter))
-                    {
-                        DismountIso(imagePath);
-                    }
+                    if (previousIso != null) DismountIso(previousIso);
 
-                    string driveLetter = MountIso(imagePath);
-                    if (string.IsNullOrEmpty(driveLetter))
+                    string ext = Path.GetExtension(imagePath).ToLowerInvariant();
+                    if (ext == ".iso")
                     {
-                        Invoke(new Action(() =>
+                        mountedIso = imagePath;
+                        string root = MountIso(imagePath);
+                        if (string.IsNullOrEmpty(root))
                         {
-                            _lblIsoInfo.Text = "Erro ao montar arquivo ISO no Windows.";
-                            _lblIsoInfo.ForeColor = Color.Red;
-                            Cursor = Cursors.Default;
-                        }));
-                        return;
+                            error = "Erro ao montar arquivo ISO no Windows.";
+                        }
+                        else
+                        {
+                            installPath = FirstExistingFile(Path.Combine(root, "sources", "install.wim"), Path.Combine(root, "sources", "install.esd"));
+                            bootWimPath = FirstExistingFile(Path.Combine(root, "sources", "boot.wim"));
+                            bootSdiPath = FirstExistingFile(Path.Combine(root, "boot", "boot.sdi"));
+                        }
+                    }
+                    else if (ext == ".wim" || ext == ".esd")
+                    {
+                        installPath = FirstExistingFile(imagePath);
                     }
 
-                    _mountedIsoDriveLetter = driveLetter;
-                    string sourcesDir = Path.Combine(driveLetter, "sources");
-                    string candidateWim = Path.Combine(sourcesDir, "install.wim");
-                    string candidateEsd = Path.Combine(sourcesDir, "install.esd");
-
-                    if (File.Exists(candidateWim))
-                        _discoveredInstallWimPath = candidateWim;
-                    else if (File.Exists(candidateEsd))
-                        _discoveredInstallWimPath = candidateEsd;
-
-                    string bootWim = Path.Combine(sourcesDir, "boot.wim");
-                    if (File.Exists(bootWim)) _discoveredBootWimPath = bootWim;
-
-                    string bootSdi = Path.Combine(driveLetter, "boot", "boot.sdi");
-                    if (File.Exists(bootSdi)) _discoveredBootSdiPath = bootSdi;
-
-                    wimToInspect = _discoveredInstallWimPath;
+                    if (installPath != null)
+                        editions = QueryWimEditions(installPath);
+                    else if (error == null)
+                        error = "Não foi localizado install.wim ou install.esd na imagem selecionada.";
                 }
-                else if (ext == ".wim" || ext == ".esd")
+                catch (Exception ex)
                 {
-                    _discoveredInstallWimPath = imagePath;
-                    wimToInspect = imagePath;
+                    error = "Erro ao analisar a imagem: " + ex.Message;
                 }
-
-                if (string.IsNullOrEmpty(wimToInspect) || !File.Exists(wimToInspect))
-                {
-                    Invoke(new Action(() =>
-                    {
-                        _lblIsoInfo.Text = "Não foi localizado install.wim ou install.esd na imagem selecionada.";
-                        _lblIsoInfo.ForeColor = Color.Red;
-                        Cursor = Cursors.Default;
-                    }));
-                    return;
-                }
-
-                List<WindowsEdition> editions = QueryWimEditions(wimToInspect);
 
                 Invoke(new Action(() =>
                 {
-                    _cbEditions.Items.Clear();
-                    foreach (var ed in editions)
+                    _mountedIsoPath = mountedIso;
+                    SetBusy(false);
+
+                    if (error != null)
                     {
-                        _cbEditions.Items.Add(ed);
+                        _lblIsoInfo.Text = error;
+                        _lblIsoInfo.ForeColor = Color.Red;
+                        return;
                     }
+
+                    _discoveredInstallWimPath = installPath;
+                    _discoveredBootWimPath = bootWimPath;
+                    _discoveredBootSdiPath = bootSdiPath;
+                    foreach (var ed in editions)
+                        _cbEditions.Items.Add(ed);
 
                     if (_cbEditions.Items.Count > 0)
                     {
@@ -1101,9 +1110,32 @@ namespace WinNoDisk
                         _lblIsoInfo.Text = "Nenhuma edição pôde ser listada (Execute como Administrador se necessário).";
                         _lblIsoInfo.ForeColor = Color.Orange;
                     }
-                    Cursor = Cursors.Default;
                 }));
             }).Start();
+        }
+
+        private static string FirstExistingFile(params string[] paths)
+        {
+            foreach (string path in paths)
+            {
+                if (File.Exists(path)) return path;
+            }
+            return null;
+        }
+
+        // Só uma operação por vez: trava tudo que poderia mexer no disco ou na imagem em uso.
+        private void SetBusy(bool busy)
+        {
+            _busy = busy;
+            Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
+            Control[] controls =
+            {
+                _btnBrowseIso, _cbEditions, _cbTargetDisks, _cbTargetSystemPart, _cbTargetEspPart, _chkKeepOldWindows,
+                _btnStartInstall, _btnCleanDisk, _btnConvertDisk,
+                _cbDisks, _btnRefresh, _btnCleanDiskInspector, _btnConvertInspector
+            };
+            foreach (var control in controls)
+                control.Enabled = !busy;
         }
 
         private string MountIso(string isoPath)
@@ -1114,7 +1146,7 @@ namespace WinNoDisk
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = string.Format("-NoProfile -Command \"$img = Get-DiskImage -ImagePath '{0}' -ErrorAction SilentlyContinue; if (-not $img -or -not $img.Attached) { $img = Mount-DiskImage -ImagePath '{0}' -StorageType ISO -PassThru }; ($img | Get-Volume).DriveLetter + ':'\"", safePath),
+                    Arguments = string.Format("-NoProfile -Command \"$img = Get-DiskImage -ImagePath '{0}' -ErrorAction SilentlyContinue; if (-not $img -or -not $img.Attached) {{ $img = Mount-DiskImage -ImagePath '{0}' -StorageType ISO -PassThru }}; ($img | Get-Volume).DriveLetter + ':'\"", safePath),
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     CreateNoWindow = true
@@ -1152,7 +1184,6 @@ namespace WinNoDisk
                 }
             }
             catch { }
-            _mountedIsoDriveLetter = null;
         }
 
         private List<WindowsEdition> QueryWimEditions(string wimPath)
@@ -1163,9 +1194,10 @@ namespace WinNoDisk
                 var psi = new ProcessStartInfo
                 {
                     FileName = "dism.exe",
-                    Arguments = string.Format("/Get-WimInfo /WimFile:\"{0}\"", wimPath),
+                    Arguments = string.Format("/English /Get-WimInfo /WimFile:\"{0}\"", wimPath),
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.GetEncoding((int)GetOEMCP()),
                     CreateNoWindow = true
                 };
 
@@ -1396,7 +1428,7 @@ namespace WinNoDisk
             if (MessageBox.Show(confirmMsg, "Confirmação de Instalação", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
-            _btnStartInstall.Enabled = false;
+            SetBusy(true);
             _pbProgress.Value = 0;
             _rtbLog.Clear();
 
@@ -1413,7 +1445,7 @@ namespace WinNoDisk
             };
             _installWorker.RunWorkerCompleted += (s, ev) =>
             {
-                _btnStartInstall.Enabled = true;
+                SetBusy(false);
                 if (ev.Error != null)
                 {
                     _rtbLog.AppendText("\n[ERRO CRÍTICO] " + ev.Error.Message + "\n");
@@ -1463,203 +1495,330 @@ namespace WinNoDisk
             if (string.IsNullOrEmpty(p.InstallImagePath) || !File.Exists(p.InstallImagePath))
                 throw new Exception("Arquivo de imagem install.wim/install.esd não encontrado.");
 
+            EnsureSameDisk(p.TargetDisk);
+
             if (p.IsCurrentSystemDrive)
+                PreparePreOs(p, worker);
+            else
+                InstallDirect(p, worker);
+        }
+
+        // ==========================================
+        // MODO 1: REINSTALAÇÃO PREOS (DISCO ATUAL)
+        // ==========================================
+        private void PreparePreOs(InstallParameters p, BackgroundWorker worker)
+        {
+            worker.ReportProgress(5, "[1/5] Validando origem, destino, BitLocker e espaço livre...");
+
+            string targetDrive = p.TargetDriveLetter.TrimEnd('\\');
+            string preOsDir = targetDrive + @"\$WinNoDisk$";
+
+            if (string.IsNullOrEmpty(p.BootWimPath) || !File.Exists(p.BootWimPath))
+                throw new Exception("Arquivo boot.wim (WinPE) não encontrado na ISO.");
+
+            if (string.IsNullOrEmpty(p.BootSdiPath) || !File.Exists(p.BootSdiPath))
+                throw new Exception("Arquivo boot.sdi não encontrado na ISO.");
+
+            EnsureLetterMatchesPartition(targetDrive, p.TargetDisk, p.TargetSystemPart);
+            EnsureBitLockerAllowsPreOs(targetDrive, worker);
+
+            string installFileName = Path.GetFileName(p.InstallImagePath);
+            string targetInstallImg = Path.Combine(preOsDir, installFileName);
+            long imageLength = new FileInfo(p.InstallImagePath).Length;
+            bool imageAlreadyCopied = File.Exists(targetInstallImg) && new FileInfo(targetInstallImg).Length == imageLength;
+
+            long required = GetExpandedImageSize(p.Edition) + new FileInfo(p.BootWimPath).Length + 5 * OneGigabyte;
+            if (!imageAlreadyCopied) required += imageLength;
+            EnsureFreeSpace(targetDrive, required);
+
+            Directory.CreateDirectory(preOsDir);
+
+            worker.ReportProgress(10, "[2/5] Copiando boot.sdi...");
+            string targetBootSdi = Path.Combine(preOsDir, "boot.sdi");
+            // Arquivos vindos da ISO são somente leitura; sem isto a segunda preparação falha.
+            if (File.Exists(targetBootSdi)) File.SetAttributes(targetBootSdi, FileAttributes.Normal);
+            File.Copy(p.BootSdiPath, targetBootSdi, true);
+            File.SetAttributes(targetBootSdi, FileAttributes.Normal);
+
+            worker.ReportProgress(15, "[2/5] Copiando WinPE boot.wim para PreOS...");
+            string targetBootWim = Path.Combine(preOsDir, "boot.wim");
+            CopyFileWithProgress(p.BootWimPath, targetBootWim, worker, 15, 30, "Copiando boot.wim");
+
+            if (!imageAlreadyCopied)
             {
-                // ==========================================
-                // MODO 1: REINSTALAÇÃO PREOS (DISCO ATUAL C:)
-                // ==========================================
-                worker.ReportProgress(5, "[1/5] Validando imagens de origem para o ambiente PreOS...");
-
-                string preOsDir = @"C:\$WinNoDisk$";
-                if (!Directory.Exists(preOsDir))
-                    Directory.CreateDirectory(preOsDir);
-
-                if (string.IsNullOrEmpty(p.BootWimPath) || !File.Exists(p.BootWimPath))
-                    throw new Exception("Arquivo boot.wim (WinPE) não encontrado na ISO.");
-
-                if (string.IsNullOrEmpty(p.BootSdiPath) || !File.Exists(p.BootSdiPath))
-                    throw new Exception("Arquivo boot.sdi não encontrado na ISO.");
-
-                // 2. Copy boot.sdi
-                worker.ReportProgress(10, "[2/5] Copiando boot.sdi...");
-                string targetBootSdi = Path.Combine(preOsDir, "boot.sdi");
-                File.Copy(p.BootSdiPath, targetBootSdi, true);
-
-                // 3. Copy boot.wim with progress
-                worker.ReportProgress(15, "[2/5] Copiando WinPE boot.wim para PreOS...");
-                string targetBootWim = Path.Combine(preOsDir, "boot.wim");
-                CopyFileWithProgress(p.BootWimPath, targetBootWim, worker, 15, 30, "Copiando boot.wim");
-
-                // 4. Copy install image (wim/esd) with progress
-                string installFileName = Path.GetFileName(p.InstallImagePath);
-                string targetInstallImg = Path.Combine(preOsDir, installFileName);
                 worker.ReportProgress(30, string.Format("[2/5] Copiando imagem do Windows ({0}) para {1}...", installFileName, preOsDir));
-
-                if (!File.Exists(targetInstallImg) || new FileInfo(targetInstallImg).Length != new FileInfo(p.InstallImagePath).Length)
-                {
-                    CopyFileWithProgress(p.InstallImagePath, targetInstallImg, worker, 30, 65, "Copiando " + installFileName);
-                }
-                else
-                {
-                    worker.ReportProgress(65, string.Format("Imagem {0} já existe no destino. Cópia ignorada.", installFileName));
-                }
-
-                // 5. Generate RunInstall.cmd
-                worker.ReportProgress(68, "[3/5] Gerando script de instalação autônoma RunInstall.cmd...");
-                string installScriptPath = Path.Combine(preOsDir, "RunInstall.cmd");
-
-                var scriptBuilder = new StringBuilder();
-                scriptBuilder.AppendLine("@echo off");
-                scriptBuilder.AppendLine("title WinNoDisk - Instalador Autonomo PreOS");
-                scriptBuilder.AppendLine("color 1F");
-                scriptBuilder.AppendLine("echo ===============================================================================");
-                scriptBuilder.AppendLine("echo   WinNoDisk - Instalador Autonomo de Windows (Ambiente PreOS)");
-                scriptBuilder.AppendLine("echo ===============================================================================");
-                scriptBuilder.AppendLine("echo.");
-                scriptBuilder.AppendLine("set TARGET_DRIVE=%1");
-                scriptBuilder.AppendLine("if \"%TARGET_DRIVE%\"==\"\" (");
-                scriptBuilder.AppendLine("    for %%d in (C D E F G H I J K L M N) do (");
-                scriptBuilder.AppendLine(string.Format("        if exist %%d:\\$WinNoDisk$\\{0} set TARGET_DRIVE=%%d:", installFileName));
-                scriptBuilder.AppendLine("    )");
-                scriptBuilder.AppendLine(")");
-                scriptBuilder.AppendLine("if \"%TARGET_DRIVE%\"==\"\" (");
-                scriptBuilder.AppendLine("    echo [ERRO] Nao foi possivel localizar o diretorio $WinNoDisk$ em nenhuma unidade!");
-                scriptBuilder.AppendLine("    echo Abrindo prompt de comando...");
-                scriptBuilder.AppendLine("    cmd.exe");
-                scriptBuilder.AppendLine("    goto :eof");
-                scriptBuilder.AppendLine(")");
-                scriptBuilder.AppendLine("echo Unidade identificada: %TARGET_DRIVE%");
-                scriptBuilder.AppendLine("echo.");
-
-                if (p.KeepOld)
-                {
-                    scriptBuilder.AppendLine("echo [1/3] Preservando instalacao anterior em %TARGET_DRIVE%\\Windows.old...");
-                    scriptBuilder.AppendLine("if not exist %TARGET_DRIVE%\\Windows.old mkdir %TARGET_DRIVE%\\Windows.old");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Windows\" move \"%TARGET_DRIVE%\\Windows\" \"%TARGET_DRIVE%\\Windows.old\\\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Program Files\" move \"%TARGET_DRIVE%\\Program Files\" \"%TARGET_DRIVE%\\Windows.old\\\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Program Files (x86)\" move \"%TARGET_DRIVE%\\Program Files (x86)\" \"%TARGET_DRIVE%\\Windows.old\\\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Users\" move \"%TARGET_DRIVE%\\Users\" \"%TARGET_DRIVE%\\Windows.old\\\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\ProgramData\" move \"%TARGET_DRIVE%\\ProgramData\" \"%TARGET_DRIVE%\\Windows.old\\\" >nul 2>&1");
-                }
-                else
-                {
-                    scriptBuilder.AppendLine("echo [1/3] Limpando pastas antigas do sistema...");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Windows\" rd /s /q \"%TARGET_DRIVE%\\Windows\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Program Files\" rd /s /q \"%TARGET_DRIVE%\\Program Files\" >nul 2>&1");
-                    scriptBuilder.AppendLine("if exist \"%TARGET_DRIVE%\\Program Files (x86)\" rd /s /q \"%TARGET_DRIVE%\\Program Files (x86)\" >nul 2>&1");
-                }
-
-                scriptBuilder.AppendLine("echo [2/3] Aplicando imagem do Windows com DISM (Aguarde)...");
-                scriptBuilder.AppendLine(string.Format("dism.exe /Apply-Image /ImageFile:\"%TARGET_DRIVE%\\$WinNoDisk$\\{0}\" /Index:{1} /ApplyDir:%TARGET_DRIVE%\\", installFileName, p.Edition.Index));
-                scriptBuilder.AppendLine("if %ERRORLEVEL% neq 0 (");
-                scriptBuilder.AppendLine("    echo [ERRO] Falha na aplicacao da imagem DISM.");
-                scriptBuilder.AppendLine("    pause");
-                scriptBuilder.AppendLine("    goto :eof");
-                scriptBuilder.AppendLine(")");
-
-                scriptBuilder.AppendLine("echo [3/3] Registrando BCD e Bootloader...");
-                scriptBuilder.AppendLine("%TARGET_DRIVE%\\Windows\\System32\\bcdboot.exe %TARGET_DRIVE%\\Windows /f ALL");
-
-                scriptBuilder.AppendLine("echo.");
-                scriptBuilder.AppendLine("echo ===============================================================================");
-                scriptBuilder.AppendLine("echo   Instalacao concluida com sucesso! Liberando espaco e reiniciando...");
-                scriptBuilder.AppendLine("echo ===============================================================================");
-                scriptBuilder.AppendLine(string.Format("del /f /q \"%TARGET_DRIVE%\\$WinNoDisk$\\{0}\" >nul 2>&1", installFileName));
-                scriptBuilder.AppendLine("del /f /q \"%TARGET_DRIVE%\\$WinNoDisk$\\boot.wim\" >nul 2>&1");
-                scriptBuilder.AppendLine("del /f /q \"%TARGET_DRIVE%\\$WinNoDisk$\\boot.sdi\" >nul 2>&1");
-                scriptBuilder.AppendLine("echo Reiniciando em 5 segundos...");
-                scriptBuilder.AppendLine("timeout /t 5 >nul");
-                scriptBuilder.AppendLine("wpeutil reboot");
-
-                File.WriteAllText(installScriptPath, scriptBuilder.ToString(), Encoding.Default);
-
-                // 6. Inject startnet into boot.wim using DISM
-                worker.ReportProgress(72, "[4/5] Injetando inicializador de instalação no boot.wim...");
-                InjectPreOsTrigger(targetBootWim, preOsDir, worker);
-
-                // 7. Configure BCD
-                worker.ReportProgress(90, "[5/5] Registrando entrada única temporária no BCD com bcdedit...");
-                ConfigureBcdRamdisk(preOsDir, "C:");
-
-                worker.ReportProgress(100, "[CONCLUÍDO] Todos os componentes do PreOS estão configurados no disco local.");
+                CopyFileWithProgress(p.InstallImagePath, targetInstallImg, worker, 30, 65, "Copiando " + installFileName);
             }
             else
             {
-                // ==========================================
-                // MODO 2: INSTALAÇÃO DIRETA (DISCO SECUNDÁRIO)
-                // ==========================================
-                if (string.IsNullOrEmpty(p.TargetDriveLetter))
-                    throw new Exception("A partição destino selecionada não possui uma letra de unidade atribuída.");
+                worker.ReportProgress(65, string.Format("Imagem {0} já existe no destino. Cópia ignorada.", installFileName));
+            }
 
-                worker.ReportProgress(5, string.Format("[1/3] Preparando unidade de destino {0}...", p.TargetDriveLetter));
+            worker.ReportProgress(68, "[3/5] Gerando script de instalação autônoma RunInstall.cmd...");
+            File.WriteAllText(Path.Combine(preOsDir, "RunInstall.cmd"),
+                BuildPreOsScript(installFileName, p.Edition.Index, p.KeepOld), Encoding.Default);
 
-                if (p.KeepOld)
+            worker.ReportProgress(72, "[4/5] Injetando inicializador de instalação no boot.wim...");
+            InjectPreOsTrigger(targetBootWim, preOsDir, worker);
+
+            worker.ReportProgress(90, "[5/5] Registrando entrada única temporária no BCD com bcdedit...");
+            ConfigureBcdRamdisk(targetDrive);
+
+            worker.ReportProgress(100, "[CONCLUÍDO] Todos os componentes do PreOS estão configurados no disco local.");
+        }
+
+        // As pastas antigas são sempre movidas (nunca apagadas) antes do DISM. Se algo falhar, voltam ao lugar.
+        private static string BuildPreOsScript(string installFileName, int imageIndex, bool keepOld)
+        {
+            const string template = @"@echo off
+title WinNoDisk - Instalador Autonomo PreOS
+color 1F
+echo ===============================================================================
+echo   WinNoDisk - Instalador Autonomo de Windows (Ambiente PreOS)
+echo ===============================================================================
+echo.
+set ""T=%~1""
+if not ""%T%""=="""" goto unidade_ok
+for %%d in (C D E F G H I J K L M N O P Q R S T U V W) do if exist ""%%d:\$WinNoDisk$\@IMAGEM@"" set ""T=%%d:""
+if not ""%T%""=="""" goto unidade_ok
+echo [ERRO] Nao foi possivel localizar a pasta $WinNoDisk$ em nenhuma unidade.
+goto nada_alterado
+
+:unidade_ok
+echo Unidade identificada: %T%
+set ""IMG=%T%\$WinNoDisk$\@IMAGEM@""
+dism.exe /English /Get-ImageInfo /ImageFile:""%IMG%"" /Index:@INDICE@ >nul
+if errorlevel 1 (
+    echo [ERRO] A imagem do Windows nao pode ser lida.
+    goto nada_alterado
+)
+
+echo [1/3] Movendo a instalacao anterior...
+set ""OLD=%T%\Windows.old""
+set N=0
+:procurar_backup
+if not exist ""%OLD%"" goto backup_ok
+set /a N+=1
+set ""OLD=%T%\Windows.old.%N%""
+goto procurar_backup
+:backup_ok
+mkdir ""%OLD%""
+if errorlevel 1 goto nada_alterado
+@GUARDAR@
+echo [2/3] Aplicando imagem do Windows com DISM (Aguarde)...
+dism.exe /Apply-Image /ImageFile:""%IMG%"" /Index:@INDICE@ /ApplyDir:%T%\
+if errorlevel 1 (
+    echo [ERRO] Falha na aplicacao da imagem DISM.
+    goto restaurar
+)
+
+rem Sem /s o bcdboot usa a particao de sistema do firmware; /f so e valido junto com /s.
+echo [3/3] Registrando BCD e Bootloader...
+""%T%\Windows\System32\bcdboot.exe"" %T%\Windows
+if errorlevel 1 (
+    echo [ERRO] Falha ao registrar o bootloader.
+    goto restaurar
+)
+
+echo.
+echo ===============================================================================
+echo   Instalacao concluida com sucesso! Liberando espaco e reiniciando...
+echo ===============================================================================
+@FINALIZAR@
+del /f /q ""%IMG%"" >nul 2>&1
+del /f /q ""%T%\$WinNoDisk$\boot.wim"" >nul 2>&1
+del /f /q ""%T%\$WinNoDisk$\boot.sdi"" >nul 2>&1
+echo Reiniciando em 5 segundos...
+ping -n 6 127.0.0.1 >nul 2>&1
+wpeutil reboot
+exit /b 0
+
+:restaurar
+echo.
+echo Desfazendo: devolvendo a instalacao anterior ao lugar...
+set ERRO_VOLTA=
+set ""BAD=%T%\WinNoDisk.falha""
+set N=0
+:procurar_falha
+if not exist ""%BAD%"" goto falha_ok
+set /a N+=1
+set ""BAD=%T%\WinNoDisk.falha.%N%""
+goto procurar_falha
+:falha_ok
+mkdir ""%BAD%""
+@VOLTAR@
+rd ""%OLD%"" >nul 2>&1
+rd ""%BAD%"" >nul 2>&1
+if defined ERRO_VOLTA (
+    echo [ERRO] Nem tudo voltou ao lugar. Seus arquivos continuam em %OLD%.
+    echo Abrindo prompt de comando para recuperacao manual. Digite EXIT para reiniciar.
+    cmd.exe
+    wpeutil reboot
+    exit /b 1
+)
+echo O Windows anterior foi restaurado. Pressione uma tecla para reiniciar.
+pause >nul
+wpeutil reboot
+exit /b 1
+
+:nada_alterado
+echo Nada foi alterado no Windows atual.
+echo Abrindo prompt de comando. Digite EXIT para reiniciar.
+cmd.exe
+wpeutil reboot
+exit /b 1
+
+:guardar
+if not exist ""%T%\%~1"" exit /b 0
+move ""%T%\%~1"" ""%OLD%\"" >nul
+if exist ""%T%\%~1"" goto guardar_erro
+if exist ""%OLD%\%~1"" exit /b 0
+:guardar_erro
+echo [ERRO] Nao foi possivel mover %T%\%~1
+exit /b 1
+
+:voltar
+if not exist ""%OLD%\%~1"" exit /b 0
+if exist ""%T%\%~1"" move ""%T%\%~1"" ""%BAD%\"" >nul
+if not exist ""%T%\%~1"" move ""%OLD%\%~1"" ""%T%\"" >nul
+if exist ""%OLD%\%~1"" set ERRO_VOLTA=1
+exit /b 0
+";
+            var store = new StringBuilder();
+            var restore = new StringBuilder();
+            foreach (string folder in keepOld ? KeepOldFolders : CleanInstallFolders)
+            {
+                store.Append("call :guardar \"" + folder + "\"\nif errorlevel 1 goto restaurar\n");
+                restore.Append("call :voltar \"" + folder + "\"\n");
+            }
+
+            string script = template.Replace("\r\n", "\n")
+                .Replace("@GUARDAR@\n", store.ToString())
+                .Replace("@VOLTAR@\n", restore.ToString())
+                // "rd" sem /s só remove a pasta se ela estiver vazia
+                .Replace("@FINALIZAR@", keepOld ? "rd \"%OLD%\" >nul 2>&1" : "rd /s /q \"%OLD%\" >nul 2>&1")
+                .Replace("@INDICE@", imageIndex.ToString())
+                .Replace("@IMAGEM@", installFileName);
+            return script.Replace("\n", "\r\n"); // o cmd.exe precisa de CRLF para achar os rótulos
+        }
+
+        // ==========================================
+        // MODO 2: INSTALAÇÃO DIRETA (DISCO SECUNDÁRIO)
+        // ==========================================
+        private void InstallDirect(InstallParameters p, BackgroundWorker worker)
+        {
+            if (string.IsNullOrEmpty(p.TargetDriveLetter))
+                throw new Exception("A partição destino selecionada não possui uma letra de unidade atribuída.");
+
+            string drive = p.TargetDriveLetter.TrimEnd('\\');
+            string root = drive + "\\"; // Path.Combine("E:", "x") devolveria "E:x", relativo à pasta atual de E:
+
+            worker.ReportProgress(5, string.Format("[1/3] Validando unidade de destino {0}...", drive));
+
+            // Tudo que pode impedir o disco de iniciar é checado antes de tocar em qualquer arquivo.
+            PartitionInfo bootPart = FindBootPartition(p);
+            EnsureLetterMatchesPartition(drive, p.TargetDisk, p.TargetSystemPart);
+            EnsureFreeSpace(drive, GetExpandedImageSize(p.Edition) + 2 * OneGigabyte);
+
+            worker.ReportProgress(10, string.Format("Movendo a instalação anterior em {0}...", drive));
+            string backupDir = CreateUniqueDirectory(root + "Windows.old");
+            var moved = new List<string>();
+            try
+            {
+                foreach (string folder in p.KeepOld ? KeepOldFolders : CleanInstallFolders)
                 {
-                    worker.ReportProgress(10, string.Format("Preservando arquivos anteriores em {0}\\Windows.old...", p.TargetDriveLetter));
-                    string oldDir = Path.Combine(p.TargetDriveLetter, "Windows.old");
-                    if (!Directory.Exists(oldDir)) Directory.CreateDirectory(oldDir);
-
-                    MoveDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Windows"), Path.Combine(oldDir, "Windows"));
-                    MoveDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Program Files"), Path.Combine(oldDir, "Program Files"));
-                    MoveDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Program Files (x86)"), Path.Combine(oldDir, "Program Files (x86)"));
-                    MoveDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Users"), Path.Combine(oldDir, "Users"));
-                    MoveDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "ProgramData"), Path.Combine(oldDir, "ProgramData"));
+                    if (!Directory.Exists(root + folder)) continue;
+                    Directory.Move(root + folder, Path.Combine(backupDir, folder));
+                    moved.Add(folder);
                 }
-                else
+
+                worker.ReportProgress(20, string.Format("[2/3] Aplicando imagem {0} na unidade {1} com DISM...", p.Edition.Name, drive));
+                RunDismWithProgress(string.Format("/Apply-Image /ImageFile:\"{0}\" /Index:{1} /ApplyDir:{2}",
+                    p.InstallImagePath, p.Edition.Index, root), worker, 20, 85);
+
+                worker.ReportProgress(88, string.Format("[3/3] Gravando o bootloader no Disco {0}, partição {1}...", p.TargetDisk.DiskNumber, bootPart.PartitionNumber));
+                InstallBootloader(drive, p.TargetDisk, bootPart, worker);
+            }
+            catch (Exception ex)
+            {
+                worker.ReportProgress(0, "Falha detectada. Devolvendo a instalação anterior ao lugar...");
+                throw new Exception(ex.Message + "\n\n" + RestoreBackup(root, backupDir, moved), ex);
+            }
+
+            if (moved.Count == 0)
+            {
+                TryDeleteDirectory(backupDir, false);
+            }
+            else if (p.KeepOld)
+            {
+                worker.ReportProgress(95, "Instalação anterior preservada em " + backupDir);
+            }
+            else
+            {
+                worker.ReportProgress(95, "Removendo a instalação anterior...");
+                if (!TryDeleteDirectory(backupDir, true))
+                    worker.ReportProgress(95, "[AVISO] Parte da instalação anterior não pôde ser apagada e ficou em " + backupDir);
+            }
+
+            worker.ReportProgress(100, string.Format("[CONCLUÍDO] Windows instalado com sucesso em {0} sem reiniciar a máquina!", drive));
+        }
+
+        private static PartitionInfo FindBootPartition(InstallParameters p)
+        {
+            if (p.TargetDisk.IsGpt)
+            {
+                if (p.TargetEspPart == null)
+                    throw new Exception("O disco de destino não tem partição EFI (ESP), então não conseguiria iniciar o Windows. Nada foi alterado.");
+                return p.TargetEspPart;
+            }
+
+            foreach (var part in p.TargetDisk.Partitions)
+            {
+                if (part.MbrBootable) return part;
+            }
+            throw new Exception("O disco MBR de destino não tem partição ativa, então não conseguiria iniciar o Windows. Marque uma partição como ativa e tente novamente. Nada foi alterado.");
+        }
+
+        // Sempre usa /s com a partição do disco de destino: sem /s o bcdboot altera o boot deste computador.
+        private static void InstallBootloader(string windowsDrive, DiskInfo disk, PartitionInfo bootPart, BackgroundWorker worker)
+        {
+            string bootLetter = (bootPart.Volumes.Count > 0) ? bootPart.Volumes[0].DriveLetter : null;
+            bool tempAssigned = false;
+            try
+            {
+                if (string.IsNullOrEmpty(bootLetter))
                 {
-                    worker.ReportProgress(10, string.Format("Limpando arquivos da pasta do sistema em {0}...", p.TargetDriveLetter));
-                    DeleteDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Windows"));
-                    DeleteDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Program Files"));
-                    DeleteDirectoryIfExists(Path.Combine(p.TargetDriveLetter, "Program Files (x86)"));
+                    bootLetter = FindFreeDriveLetter();
+                    RunDiskpartScript(string.Format("select disk {0}\r\nselect partition {1}\r\nassign letter={2}\r\n",
+                        disk.DiskNumber, bootPart.PartitionNumber, bootLetter[0]), "atribuir letra à partição de boot");
+                    tempAssigned = true;
                 }
 
-                worker.ReportProgress(20, string.Format("[2/3] Aplicando imagem {0} na unidade {1} com DISM...", p.Edition.Name, p.TargetDriveLetter));
-                string targetDir = p.TargetDriveLetter.TrimEnd('\\') + "\\";
-                string dismArgs = string.Format("/Apply-Image /ImageFile:\"{0}\" /Index:{1} /ApplyDir:{2}",
-                    p.InstallImagePath, p.Edition.Index, targetDir);
-                RunDismWithProgress(dismArgs, worker, 20, 85);
+                EnsureLetterMatchesPartition(bootLetter, disk, bootPart);
+                RunChecked("bcdboot.exe", string.Format("{0}\\Windows /s {1} /f ALL", windowsDrive, bootLetter), "gravar o bootloader");
 
-                worker.ReportProgress(88, string.Format("[3/3] Registrando inicializador de boot com bcdboot na partição {0}...", p.TargetDriveLetter));
-                bool bcdSuccess = false;
-                if (p.TargetDisk != null && p.TargetDisk.IsGpt && p.TargetEspPart != null)
+                if (!disk.IsGpt)
                 {
-                    string espLetter = (p.TargetEspPart.Volumes.Count > 0) ? p.TargetEspPart.Volumes[0].DriveLetter : null;
-                    bool tempAssigned = false;
-                    if (string.IsNullOrEmpty(espLetter))
+                    var bootsect = RunProcess("bootsect.exe", string.Format("/nt60 {0} /mbr", bootLetter));
+                    if (bootsect.ExitCode != 0)
+                        worker.ReportProgress(90, "[AVISO] O bootsect não atualizou o setor de boot. Se o disco não iniciar em modo BIOS, este é o motivo:\n" + bootsect.Output.Trim());
+                }
+            }
+            finally
+            {
+                if (tempAssigned)
+                {
+                    try
                     {
-                        string dpScript = Path.Combine(Path.GetTempPath(), string.Format("assign_esp_{0}.txt", Guid.NewGuid().ToString("N").Substring(0, 6)));
-                        File.WriteAllText(dpScript, string.Format("select disk {0}\nselect partition {1}\nassign letter=S\n", p.TargetDisk.DiskNumber, p.TargetEspPart.PartitionNumber));
-                        RunCommand("diskpart.exe", string.Format("/s \"{0}\"", dpScript));
-                        try { File.Delete(dpScript); } catch { }
-                        espLetter = "S:";
-                        tempAssigned = true;
+                        RunDiskpartScript(string.Format("select disk {0}\r\nselect partition {1}\r\nremove letter={2}\r\n",
+                            disk.DiskNumber, bootPart.PartitionNumber, bootLetter[0]), "remover letra temporária");
                     }
-
-                    string bcdArgs = string.Format("\"{0}\\Windows\" /s {1} /f ALL", p.TargetDriveLetter, espLetter);
-                    string bcdOut = RunCommand("bcdboot.exe", bcdArgs);
-                    if (bcdOut.IndexOf("success", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        bcdOut.IndexOf("com êxito", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        bcdOut.IndexOf("sucesso", StringComparison.OrdinalIgnoreCase) >= 0)
+                    catch (Exception ex)
                     {
-                        bcdSuccess = true;
-                    }
-
-                    if (tempAssigned)
-                    {
-                        string dpScript = Path.Combine(Path.GetTempPath(), string.Format("remove_esp_{0}.txt", Guid.NewGuid().ToString("N").Substring(0, 6)));
-                        File.WriteAllText(dpScript, string.Format("select disk {0}\nselect partition {1}\nremove letter=S\n", p.TargetDisk.DiskNumber, p.TargetEspPart.PartitionNumber));
-                        RunCommand("diskpart.exe", string.Format("/s \"{0}\"", dpScript));
-                        try { File.Delete(dpScript); } catch { }
+                        // Não é motivo para desfazer uma instalação que deu certo
+                        worker.ReportProgress(90, "[AVISO] A letra temporária " + bootLetter + " continuou atribuída: " + ex.Message);
                     }
                 }
-
-                if (!bcdSuccess)
-                {
-                    string bcdbootArgs = string.Format("\"{0}\\Windows\" /f ALL", p.TargetDriveLetter);
-                    RunCommand("bcdboot.exe", bcdbootArgs);
-                }
-
-                worker.ReportProgress(100, string.Format("[CONCLUÍDO] Windows instalado com sucesso em {0} sem reiniciar a máquina!", p.TargetDriveLetter));
             }
         }
 
@@ -1700,67 +1859,71 @@ namespace WinNoDisk
 
         private void RunDismWithProgress(string args, BackgroundWorker worker, int startPercent, int endPercent)
         {
-            var psi = new ProcessStartInfo
+            var lastLines = new List<string>();
+            var result = RunProcess("dism.exe", "/English " + args, line =>
             {
-                FileName = "dism.exe",
-                Arguments = args,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
+                var match = Regex.Match(line, @"\[\s*={0,}\s*([\d\.]+)%\s*={0,}\s*\]");
+                if (match.Success)
+                {
+                    double pct;
+                    if (double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out pct))
+                    {
+                        int currentProgress = startPercent + (int)((pct / 100.0) * (endPercent - startPercent));
+                        worker.ReportProgress(currentProgress, string.Format("DISM: {0:0.0}% concluído", pct));
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(line) && !line.Contains("---") && !line.Contains("=="))
+                {
+                    lastLines.Add(line.Trim());
+                    if (lastLines.Count > 6) lastLines.RemoveAt(0);
+                    worker.ReportProgress(startPercent, line.Trim());
+                }
+            });
 
-            using (var proc = Process.Start(psi))
+            // O DISM escreve a mensagem de erro na saída padrão
+            if (result.ExitCode != 0)
+                throw new Exception(string.Format("DISM finalizou com erro {0}:\n{1}", result.ExitCode, string.Join("\n", lastLines.ToArray())));
+        }
+
+        // Índice (1..n) da imagem que o boot.wim realmente inicia, lido do cabeçalho WIM.
+        // Nas ISOs oficiais costuma ser 2 (Setup), e não 1 (WinPE).
+        private static int ReadWimBootIndex(string wimPath)
+        {
+            using (var fs = new FileStream(wimPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var reader = new BinaryReader(fs))
             {
-                string line;
-                while ((line = proc.StandardOutput.ReadLine()) != null)
-                {
-                    var match = Regex.Match(line, @"\[\s*={0,}\s*([\d\.]+)%\s*={0,}\s*\]");
-                    if (match.Success)
-                    {
-                        double pct;
-                        if (double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out pct))
-                        {
-                            int currentProgress = startPercent + (int)((pct / 100.0) * (endPercent - startPercent));
-                            worker.ReportProgress(currentProgress, string.Format("DISM: {0:0.0}% concluído", pct));
-                        }
-                    }
-                    else if (!string.IsNullOrWhiteSpace(line) && !line.Contains("---") && !line.Contains("=="))
-                    {
-                        worker.ReportProgress(startPercent, line.Trim());
-                    }
-                }
-                proc.WaitForExit();
-                if (proc.ExitCode != 0)
-                {
-                    string err = proc.StandardError.ReadToEnd();
-                    throw new Exception(string.Format("DISM finalizou com erro {0}: {1}", proc.ExitCode, err));
-                }
+                if (fs.Length < 208 || Encoding.ASCII.GetString(reader.ReadBytes(5)) != "MSWIM")
+                    throw new Exception("O boot.wim da ISO não é um arquivo WIM válido.");
+                fs.Position = 44; // dwImageCount
+                uint imageCount = reader.ReadUInt32();
+                fs.Position = 120; // dwBootIndex
+                uint bootIndex = reader.ReadUInt32();
+                if (bootIndex == 0 || bootIndex > imageCount)
+                    throw new Exception("O boot.wim da ISO não tem uma imagem marcada como inicializável.");
+                return (int)bootIndex;
             }
         }
 
-        private void InjectPreOsTrigger(string bootWimPath, string workDir, BackgroundWorker worker)
+        private static void InjectPreOsTrigger(string bootWimPath, string workDir, BackgroundWorker worker)
         {
+            int bootIndex = ReadWimBootIndex(bootWimPath);
             string mountDir = Path.Combine(workDir, "mount");
-            if (!Directory.Exists(mountDir)) Directory.CreateDirectory(mountDir);
+            Directory.CreateDirectory(mountDir);
 
             bool isMounted = false;
             try
             {
                 worker.ReportProgress(73, "Executando DISM /Cleanup-Wim e preparando montagem...");
-                RunCommand("dism.exe", "/Cleanup-Wim");
+                RunProcess("dism.exe", "/English /Cleanup-Wim");
 
-                worker.ReportProgress(76, "Montando boot.wim (DISM /Mount-Wim)...");
-                string mountOutput = RunCommand("dism.exe", string.Format("/Mount-Wim /WimFile:\"{0}\" /Index:1 /MountDir:\"{1}\"", bootWimPath, mountDir));
+                worker.ReportProgress(76, string.Format("Montando boot.wim, índice {0} (DISM /Mount-Wim)...", bootIndex));
+                isMounted = true; // uma montagem parcial também precisa ser descartada
+                RunChecked("dism.exe", string.Format("/English /Mount-Wim /WimFile:\"{0}\" /Index:{1} /MountDir:\"{2}\"", bootWimPath, bootIndex, mountDir), "montar o boot.wim");
 
                 string system32Dir = Path.Combine(mountDir, "Windows", "System32");
                 if (!Directory.Exists(system32Dir))
-                {
-                    throw new Exception("Falha ao montar boot.wim com DISM:\n" + mountOutput);
-                }
-                isMounted = true;
+                    throw new Exception("O boot.wim foi montado, mas não contém Windows\\System32.");
 
-                string startnetPath = Path.Combine(system32Dir, "startnet.cmd");
                 var sb = new StringBuilder();
                 sb.AppendLine("@echo off");
                 sb.AppendLine("wpeinit");
@@ -1776,21 +1939,36 @@ namespace WinNoDisk
                 sb.AppendLine(")");
                 sb.AppendLine("echo Nao foi possivel encontrar o script. Abrindo CMD de suporte.");
                 sb.AppendLine("cmd.exe");
+                WriteSystemFile(Path.Combine(system32Dir, "startnet.cmd"), sb.ToString());
 
-                File.WriteAllText(startnetPath, sb.ToString(), Encoding.Default);
+                // Sem este arquivo, a imagem de Setup abriria o setup.exe da Microsoft em vez do startnet.cmd.
+                WriteSystemFile(Path.Combine(system32Dir, "winpeshl.ini"),
+                    "[LaunchApps]\r\n%SYSTEMROOT%\\System32\\cmd.exe, /c %SYSTEMROOT%\\System32\\startnet.cmd\r\n");
 
                 worker.ReportProgress(84, "Salvando alterações e desmontando WinPE (DISM /Unmount-Wim /Commit)...");
-                string unmountOutput = RunCommand("dism.exe", string.Format("/Unmount-Wim /MountDir:\"{0}\" /Commit", mountDir));
+                RunChecked("dism.exe", string.Format("/English /Unmount-Wim /MountDir:\"{0}\" /Commit", mountDir), "salvar o boot.wim");
                 isMounted = false;
             }
             finally
             {
                 if (isMounted)
                 {
-                    try { RunCommand("dism.exe", string.Format("/Unmount-Wim /MountDir:\"{0}\" /Discard", mountDir)); } catch { }
+                    try { RunProcess("dism.exe", string.Format("/English /Unmount-Wim /MountDir:\"{0}\" /Discard", mountDir)); } catch { }
                 }
-                try { Directory.Delete(mountDir, true); } catch { }
+                TryDeleteDirectory(mountDir, false);
             }
+        }
+
+        // Arquivos de sistema da imagem pertencem ao TrustedInstaller; libera o acesso antes de sobrescrever.
+        private static void WriteSystemFile(string path, string content)
+        {
+            if (File.Exists(path))
+            {
+                RunProcess("takeown.exe", string.Format("/f \"{0}\" /a", path));
+                RunProcess("icacls.exe", string.Format("\"{0}\" /grant *S-1-5-32-544:F", path));
+                File.SetAttributes(path, FileAttributes.Normal);
+            }
+            File.WriteAllText(path, content, Encoding.ASCII);
         }
 
         private static bool IsUefiEnvironment()
@@ -1815,69 +1993,244 @@ namespace WinNoDisk
             return false;
         }
 
-        private void ConfigureBcdRamdisk(string workDir, string stagingDrive)
+        private static void ConfigureBcdRamdisk(string stagingDrive)
         {
-            stagingDrive = stagingDrive.TrimEnd('\\');
-
-            // 1. Create ramdiskoptions (ignore if already exists)
-            RunCommand("bcdedit.exe", "/create {ramdiskoptions} /d \"WinNoDisk Ramdisk\"");
-            RunCommand("bcdedit.exe", string.Format("/set {{ramdiskoptions}} ramdisksdidevice partition={0}", stagingDrive));
-            RunCommand("bcdedit.exe", "/set {ramdiskoptions} ramdisksdipath \\$WinNoDisk$\\boot.sdi");
+            // 1. {ramdiskoptions} pode já existir; se a criação falhar por outro motivo, os /set abaixo acusam.
+            RunProcess("bcdedit.exe", "/create {ramdiskoptions} /d \"WinNoDisk Ramdisk\"");
+            RunChecked("bcdedit.exe", string.Format("/set {{ramdiskoptions}} ramdisksdidevice partition={0}", stagingDrive), "configurar o ramdisk no BCD");
+            RunChecked("bcdedit.exe", "/set {ramdiskoptions} ramdisksdipath \\$WinNoDisk$\\boot.sdi", "configurar o ramdisk no BCD");
 
             // 2. Create osloader entry
-            string createOutput = RunCommand("bcdedit.exe", "/create /d \"WinNoDisk PreOS Reinstall\" /application osloader");
+            string createOutput = RunChecked("bcdedit.exe", "/create /d \"WinNoDisk PreOS Reinstall\" /application osloader", "criar a entrada de boot");
             var match = Regex.Match(createOutput, @"\{[0-9a-fA-F\-]{36}\}");
             if (!match.Success)
                 throw new Exception("Falha ao criar entrada de bootloader no BCD: " + createOutput);
 
             string guid = match.Value;
+            string winloadPath = IsUefiEnvironment() ? @"\Windows\system32\winload.efi" : @"\Windows\system32\winload.exe";
+            string ramdisk = string.Format("ramdisk=[{0}]\\$WinNoDisk$\\boot.wim,{{ramdiskoptions}}", stagingDrive);
 
-            // Detect EFI vs Legacy BIOS correctly via firmware type
-            bool isEfi = IsUefiEnvironment();
-            string winloadPath = isEfi ? @"\Windows\system32\winload.efi" : @"\Windows\system32\winload.exe";
+            try
+            {
+                // 3. Configure bootloader properties
+                string[] settings =
+                {
+                    "device " + ramdisk,
+                    "osdevice " + ramdisk,
+                    "path " + winloadPath,
+                    "systemroot \\Windows",
+                    "winpe yes",
+                    "detecthal yes"
+                };
+                foreach (string setting in settings)
+                    RunChecked("bcdedit.exe", "/set " + guid + " " + setting, "configurar a entrada de boot");
 
-            // 3. Configure bootloader properties
-            RunCommand("bcdedit.exe", string.Format("/set {0} device ramdisk=[{1}]\\$WinNoDisk$\\boot.wim,{{ramdiskoptions}}", guid, stagingDrive));
-            RunCommand("bcdedit.exe", string.Format("/set {0} osdevice ramdisk=[{1}]\\$WinNoDisk$\\boot.wim,{{ramdiskoptions}}", guid, stagingDrive));
-            RunCommand("bcdedit.exe", string.Format("/set {0} path {1}", guid, winloadPath));
-            RunCommand("bcdedit.exe", string.Format("/set {0} systemroot \\Windows", guid));
-            RunCommand("bcdedit.exe", string.Format("/set {0} winpe yes", guid));
-            RunCommand("bcdedit.exe", string.Format("/set {0} detecthal yes", guid));
-
-            // 4. Set as bootsequence (boot once only!)
-            RunCommand("bcdedit.exe", string.Format("/bootsequence {0}", guid));
+                // 4. Set as bootsequence (boot once only!)
+                RunChecked("bcdedit.exe", "/bootsequence " + guid, "agendar o boot do PreOS");
+            }
+            catch
+            {
+                try { RunProcess("bcdedit.exe", "/delete " + guid); } catch { }
+                throw;
+            }
         }
 
-        private static void MoveDirectoryIfExists(string source, string destination)
+        private const long OneGigabyte = 1024L * 1024 * 1024;
+        private static readonly string[] KeepOldFolders = { "Windows", "Program Files", "Program Files (x86)", "Users", "ProgramData" };
+        private static readonly string[] CleanInstallFolders = { "Windows", "Program Files", "Program Files (x86)" };
+
+        private static string CreateUniqueDirectory(string basePath)
+        {
+            string path = basePath;
+            for (int n = 1; Directory.Exists(path) || File.Exists(path); n++)
+                path = basePath + "." + n;
+            Directory.CreateDirectory(path);
+            return path;
+        }
+
+        private static bool TryDeleteDirectory(string path, bool recursive)
         {
             try
             {
-                if (Directory.Exists(source))
+                Directory.Delete(path, recursive);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // Devolve as pastas movidas. O que o DISM já tinha criado vai para WinNoDisk.falha; nada é apagado.
+        private static string RestoreBackup(string root, string backupDir, List<string> moved)
+        {
+            var problems = new List<string>();
+            string failedDir = null;
+            foreach (string folder in moved)
+            {
+                try
                 {
-                    if (Directory.Exists(destination))
+                    if (Directory.Exists(root + folder))
                     {
-                        Directory.Delete(destination, true);
+                        if (failedDir == null) failedDir = CreateUniqueDirectory(root + "WinNoDisk.falha");
+                        Directory.Move(root + folder, Path.Combine(failedDir, folder));
                     }
-                    Directory.Move(source, destination);
+                    Directory.Move(Path.Combine(backupDir, folder), root + folder);
                 }
+                catch (Exception ex) { problems.Add(folder + ": " + ex.Message); }
             }
-            catch { }
+            TryDeleteDirectory(backupDir, false); // só remove se estiver vazia
+
+            if (problems.Count > 0)
+                return "Nem tudo voltou ao lugar. Seus arquivos continuam em " + backupDir + ":\n" + string.Join("\n", problems.ToArray());
+            string msg = "As pastas anteriores estão de volta ao lugar.";
+            if (failedDir != null) msg += " Os restos da tentativa ficaram em " + failedDir + " e podem ser apagados.";
+            return msg;
         }
 
-        private static void DeleteDirectoryIfExists(string dir)
+        private static long GetExpandedImageSize(WindowsEdition edition)
+        {
+            return edition.SizeBytes > 0 ? edition.SizeBytes : 25 * OneGigabyte;
+        }
+
+        private static void EnsureFreeSpace(string drive, long required)
+        {
+            ulong free, total, totalFree;
+            if (!GetDiskFreeSpaceEx(drive + "\\", out free, out total, out totalFree))
+                throw new Exception("Não foi possível consultar o espaço livre em " + drive + ". Nada foi alterado.");
+            if (free < (ulong)required)
+                throw new Exception(string.Format("Espaço insuficiente em {0}: são necessários {1} livres e há {2}. Nada foi alterado.",
+                    drive, FormatBytes(required), FormatBytes((long)free)));
+        }
+
+        // Confere se a letra ainda aponta para a partição escolhida (discos podem ter sido trocados).
+        private static void EnsureLetterMatchesPartition(string letter, DiskInfo disk, PartitionInfo part)
+        {
+            foreach (var vm in DiscoverVolumeMappings())
+            {
+                if (vm.DriveLetter.Equals(letter.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) &&
+                    vm.DiskNumber == disk.DiskNumber &&
+                    vm.StartingOffset >= part.StartingOffset &&
+                    vm.StartingOffset < part.StartingOffset + part.PartitionLength)
+                    return;
+            }
+            throw new Exception(string.Format("A unidade {0} não corresponde à partição {1} do Disco {2}. Clique em 'Recarregar' e selecione o destino novamente.",
+                letter, part.PartitionNumber, disk.DiskNumber));
+        }
+
+        // Com o BitLocker ativo, o WinPE não consegue ler a unidade. Suspenso, consegue.
+        private static void EnsureBitLockerAllowsPreOs(string drive, BackgroundWorker worker)
+        {
+            int exitCode;
+            try { exitCode = RunProcess("manage-bde.exe", "-status " + drive + " -p").ExitCode; }
+            catch (Win32Exception) { return; } // BitLocker não existe nesta edição do Windows
+
+            if (exitCode == 0) // -p: 0 = protegido, 1 = desprotegido ou suspenso
+                throw new Exception(string.Format(
+                    "A unidade {0} está protegida pelo BitLocker e o ambiente PreOS não conseguiria lê-la. Nada foi alterado.\n\n" +
+                    "Guarde a chave de recuperação, suspenda a proteção com o comando abaixo e tente novamente:\n" +
+                    "manage-bde -protectors -disable {0} -RebootCount 0", drive));
+            if (exitCode != 1)
+                worker.ReportProgress(6, "[AVISO] Não foi possível verificar o BitLocker em " + drive + ".");
+        }
+
+        private static string FindFreeDriveLetter()
+        {
+            var used = new List<char>();
+            foreach (string d in Environment.GetLogicalDrives()) used.Add(char.ToUpperInvariant(d[0]));
+            for (char c = 'Z'; c >= 'D'; c--)
+            {
+                if (!used.Contains(c)) return c + ":";
+            }
+            throw new Exception("Não há letra de unidade livre para acessar a partição de boot.");
+        }
+
+        // O diskpart para no primeiro erro e devolve código diferente de zero
+        private static CommandResult RunDiskpart(string script)
+        {
+            string path = Path.Combine(Path.GetTempPath(), "winnodisk_" + Guid.NewGuid().ToString("N") + ".txt");
+            File.WriteAllText(path, script, Encoding.ASCII);
+            try { return RunProcess("diskpart.exe", string.Format("/s \"{0}\"", path)); }
+            finally { try { File.Delete(path); } catch { } }
+        }
+
+        private static void RunDiskpartScript(string script, string action)
+        {
+            var result = RunDiskpart(script);
+            if (result.ExitCode != 0)
+                throw new Exception(string.Format("Falha ao {0} (diskpart, código {1}):\n{2}", action, result.ExitCode, result.Output.Trim()));
+        }
+
+        // Única porta de entrada para scripts que apagam um disco: confere tudo de novo no último instante.
+        private static CommandResult RunDestructiveDiskpart(DiskInfo disk, string script)
+        {
+            DiskInfo current = EnsureSameDisk(disk);
+            EnsureNotSystemDisk(current);
+            return RunDiskpart(script);
+        }
+
+        // O Windows reaproveita os números de disco. Confere se o número ainda é do disco que o usuário viu na lista.
+        private static DiskInfo EnsureSameDisk(DiskInfo expected)
+        {
+            DiskInfo current = ScanPhysicalDisks(DiscoverVolumeMappings()).Find(d => d.DiskNumber == expected.DiskNumber);
+            if (current == null || GetDiskIdentity(current) != GetDiskIdentity(expected))
+                throw new Exception(string.Format(
+                    "O Disco {0} não é mais o mesmo que estava na lista (foi removido, trocado ou reparticionado). Nada foi alterado.\n\n" +
+                    "Clique em 'Recarregar' no Inspetor de Discos e selecione o disco novamente.", expected.DiskNumber));
+            return current;
+        }
+
+        private static string GetDiskIdentity(DiskInfo disk)
+        {
+            var sb = new StringBuilder();
+            sb.AppendFormat("{0}|{1}|{2}|{3}|{4}|{5}", disk.Vendor, disk.Product, disk.SerialNumber, disk.BusType, disk.TotalSizeBytes, disk.IsGpt);
+            if (disk.IsGpt) sb.AppendFormat("|{0}", disk.GptDiskGuid);
+            else if (disk.Partitions.Count > 0) sb.AppendFormat("|{0:X8}", disk.MbrSignature);
+            foreach (var part in disk.Partitions)
+                sb.AppendFormat("|{0}:{1}+{2}", part.PartitionNumber, part.StartingOffset, part.PartitionLength);
+            return sb.ToString();
+        }
+
+        private static void EnsureNotSystemDisk(DiskInfo disk)
+        {
+            string sysDrive = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\');
+            bool systemFound = false;
+            foreach (var vm in DiscoverVolumeMappings())
+            {
+                if (!vm.DriveLetter.Equals(sysDrive, StringComparison.OrdinalIgnoreCase)) continue;
+                systemFound = true;
+                if (vm.DiskNumber == disk.DiskNumber)
+                    throw new Exception(string.Format("O Disco {0} contém o Windows em execução ({1}) e não pode ser apagado.", disk.DiskNumber, sysDrive));
+            }
+            if (!systemFound)
+                throw new Exception("Não foi possível descobrir em qual disco está o Windows em execução. Por segurança, nada foi alterado.");
+        }
+
+        private bool CheckDiskStillPresent(DiskInfo disk)
         {
             try
             {
-                if (Directory.Exists(dir))
-                {
-                    Directory.Delete(dir, true);
-                }
+                EnsureSameDisk(disk);
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "O Disco Mudou", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                LoadDiskData();
+                return false;
+            }
         }
 
-        private string RunCommand(string exe, string args)
+        [DllImport("kernel32.dll")]
+        private static extern uint GetOEMCP();
+
+        private class CommandResult
         {
+            public int ExitCode;
+            public string Output;
+        }
+
+        // As ferramentas de console escrevem na página de código OEM (850 em pt-BR), não na ANSI.
+        private static CommandResult RunProcess(string exe, string args, Action<string> onLine = null)
+        {
+            Encoding oem = Encoding.GetEncoding((int)GetOEMCP());
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
@@ -1885,15 +2238,35 @@ namespace WinNoDisk
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardOutputEncoding = oem,
+                StandardErrorEncoding = oem,
                 CreateNoWindow = true
             };
 
             using (var proc = Process.Start(psi))
             {
-                string output = proc.StandardOutput.ReadToEnd() + "\n" + proc.StandardError.ReadToEnd();
+                var error = new StringBuilder();
+                proc.ErrorDataReceived += (s, e) => { if (e.Data != null) error.AppendLine(e.Data); };
+                proc.BeginErrorReadLine();
+
+                var output = new StringBuilder();
+                string line;
+                while ((line = proc.StandardOutput.ReadLine()) != null)
+                {
+                    output.AppendLine(line);
+                    if (onLine != null) onLine(line);
+                }
                 proc.WaitForExit();
-                return output;
+                return new CommandResult { ExitCode = proc.ExitCode, Output = output.ToString() + error.ToString() };
             }
+        }
+
+        private static string RunChecked(string exe, string args, string action)
+        {
+            var result = RunProcess(exe, args);
+            if (result.ExitCode != 0)
+                throw new Exception(string.Format("Falha ao {0} ({1}, código {2}):\n{3}", action, exe, result.ExitCode, result.Output.Trim()));
+            return result.Output;
         }
 
         #region Disk Wipe & Partitioning Helpers (Triple Confirmation)
@@ -1912,6 +2285,8 @@ namespace WinNoDisk
                 MessageBox.Show("Por favor, selecione primeiro um disco na lista.", "Nenhum Disco Selecionado", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+
+            if (!CheckDiskStillPresent(disk)) return;
 
             // ==========================================
             // PROTEÇÃO CRÍTICA DO SISTEMA OPERACIONAL
@@ -2034,9 +2409,7 @@ namespace WinNoDisk
 
         private void ExecuteDiskClean(DiskInfo disk)
         {
-            Cursor = Cursors.WaitCursor;
-            if (_btnCleanDisk != null) _btnCleanDisk.Enabled = false;
-            if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = false;
+            SetBusy(true);
 
             LogText("\n=======================================================");
             LogText(string.Format("Iniciando limpeza e preparação do Disco {0} via Diskpart...", disk.DiskNumber));
@@ -2046,7 +2419,6 @@ namespace WinNoDisk
             {
                 try
                 {
-                    string scriptFile = Path.Combine(Path.GetTempPath(), string.Format("win_nodisk_clean_{0}_{1}.txt", disk.DiskNumber, Guid.NewGuid().ToString("N").Substring(0, 8)));
                     var sb = new StringBuilder();
                     sb.AppendLine(string.Format("select disk {0}", disk.DiskNumber));
                     sb.AppendLine("online disk noerr");
@@ -2060,23 +2432,16 @@ namespace WinNoDisk
                     sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
                     sb.AppendLine("assign");
 
-                    File.WriteAllText(scriptFile, sb.ToString(), Encoding.ASCII);
-
-                    string output = RunCommand("diskpart.exe", string.Format("/s \"{0}\"", scriptFile));
-
-                    try { File.Delete(scriptFile); } catch { }
+                    var result = RunDestructiveDiskpart(disk, sb.ToString());
+                    string output = result.Output;
 
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
-                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("Saída do Diskpart:\n" + output.Trim());
 
-                        bool success = output.IndexOf("DiskPart succeeded", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                       output.IndexOf("com êxito", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                       output.IndexOf("formatou com êxito o volume", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool success = result.ExitCode == 0;
 
                         if (success)
                         {
@@ -2097,12 +2462,12 @@ namespace WinNoDisk
                         }
                         else
                         {
-                            LogText("[AVISO] O comando Diskpart foi executado, mas retornos inesperados foram detectados. Verifique o log.");
+                            LogText(string.Format("[ERRO] O Diskpart parou com erro (código {0}). O disco pode ter ficado sem partições.", result.ExitCode));
                             MessageBox.Show(
-                                "O comando foi executado. Verifique os detalhes retornados pelo Diskpart:\n\n" + output,
-                                "Resultado da Operação",
+                                "A preparação do disco NÃO foi concluída. O disco pode ter ficado sem partições.\n\nDetalhes do Diskpart:\n\n" + output,
+                                "Falha na Preparação do Disco",
                                 MessageBoxButtons.OK,
-                                MessageBoxIcon.Information);
+                                MessageBoxIcon.Error);
                         }
 
                         // Recarregar os discos em ambas as abas
@@ -2113,9 +2478,7 @@ namespace WinNoDisk
                 {
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
-                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("[ERRO CRÍTICO] Falha ao executar Diskpart: " + ex.Message);
                         MessageBox.Show("Falha ao executar limpeza do disco: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -2140,6 +2503,8 @@ namespace WinNoDisk
                 MessageBox.Show("Por favor, selecione primeiro um disco na lista.", "Nenhum Disco Selecionado", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+
+            if (!CheckDiskStillPresent(disk)) return;
 
             // ==========================================
             // VERIFICAÇÃO DO DISCO DO SISTEMA ATIVO
@@ -2266,11 +2631,7 @@ namespace WinNoDisk
 
         private void ExecuteDiskConversion(DiskInfo disk, string targetStyle, bool autoPartition)
         {
-            Cursor = Cursors.WaitCursor;
-            if (_btnConvertDisk != null) _btnConvertDisk.Enabled = false;
-            if (_btnConvertInspector != null) _btnConvertInspector.Enabled = false;
-            if (_btnCleanDisk != null) _btnCleanDisk.Enabled = false;
-            if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = false;
+            SetBusy(true);
 
             LogText("\n=======================================================");
             LogText(string.Format("Iniciando conversão do Disco {0} para {1} via Diskpart...", disk.DiskNumber, targetStyle));
@@ -2280,7 +2641,6 @@ namespace WinNoDisk
             {
                 try
                 {
-                    string scriptFile = Path.Combine(Path.GetTempPath(), string.Format("win_nodisk_convert_{0}_{1}.txt", disk.DiskNumber, Guid.NewGuid().ToString("N").Substring(0, 8)));
                     var sb = new StringBuilder();
                     sb.AppendLine(string.Format("select disk {0}", disk.DiskNumber));
                     sb.AppendLine("online disk noerr");
@@ -2312,25 +2672,16 @@ namespace WinNoDisk
                         }
                     }
 
-                    File.WriteAllText(scriptFile, sb.ToString(), Encoding.ASCII);
-
-                    string output = RunCommand("diskpart.exe", string.Format("/s \"{0}\"", scriptFile));
-
-                    try { File.Delete(scriptFile); } catch { }
+                    var result = RunDestructiveDiskpart(disk, sb.ToString());
+                    string output = result.Output;
 
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
-                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
-                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
-                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("Saída do Diskpart:\n" + output.Trim());
 
-                        bool success = output.IndexOf("DiskPart succeeded", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                       output.IndexOf("com êxito", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                       output.IndexOf("converteu com êxito", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool success = result.ExitCode == 0;
 
                         if (success)
                         {
@@ -2349,8 +2700,8 @@ namespace WinNoDisk
                         }
                         else
                         {
-                            LogText("[AVISO] O Diskpart retornou avisos. Verifique a saída no log.");
-                            MessageBox.Show("Comando executado. Detalhes:\n\n" + output, "Resultado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            LogText(string.Format("[ERRO] O Diskpart parou com erro (código {0}). O disco pode ter ficado sem partições.", result.ExitCode));
+                            MessageBox.Show("A conversão NÃO foi concluída. O disco pode ter ficado sem partições.\n\nDetalhes do Diskpart:\n\n" + output, "Falha na Conversão", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
 
                         // Recarregar os discos
@@ -2361,11 +2712,7 @@ namespace WinNoDisk
                 {
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
-                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
-                        if (_btnCleanDisk != null) _btnCleanDisk.Enabled = true;
-                        if (_btnCleanDiskInspector != null) _btnCleanDiskInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("[ERRO CRÍTICO] Falha na conversão: " + ex.Message);
                         MessageBox.Show("Falha ao converter disco: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -2376,9 +2723,7 @@ namespace WinNoDisk
 
         private void ExecuteMbr2Gpt(DiskInfo disk)
         {
-            Cursor = Cursors.WaitCursor;
-            if (_btnConvertDisk != null) _btnConvertDisk.Enabled = false;
-            if (_btnConvertInspector != null) _btnConvertInspector.Enabled = false;
+            SetBusy(true);
 
             LogText("\n=======================================================");
             LogText(string.Format("Iniciando MBR2GPT no Disco do Sistema {0}...", disk.DiskNumber));
@@ -2388,18 +2733,17 @@ namespace WinNoDisk
             {
                 try
                 {
-                    string output = RunCommand("mbr2gpt.exe", string.Format("/convert /disk:{0} /allowFullOS", disk.DiskNumber));
+                    EnsureSameDisk(disk);
+                    var result = RunProcess("mbr2gpt.exe", string.Format("/convert /disk:{0} /allowFullOS", disk.DiskNumber));
+                    string output = result.Output;
 
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
-                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("Saída do MBR2GPT:\n" + output.Trim());
 
-                        if (output.IndexOf("Conversion completed successfully", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            output.IndexOf("sucesso", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (result.ExitCode == 0)
                         {
                             LogText("Conversão MBR2GPT concluída com sucesso!");
                             MessageBox.Show(
@@ -2411,8 +2755,8 @@ namespace WinNoDisk
                         }
                         else
                         {
-                            LogText("[AVISO] Verifique a saída do MBR2GPT acima.");
-                            MessageBox.Show("Resultado do MBR2GPT:\n\n" + output, "MBR2GPT", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            LogText(string.Format("[ERRO] O MBR2GPT falhou (código {0}). Verifique a saída acima.", result.ExitCode));
+                            MessageBox.Show("A conversão NÃO foi concluída:\n\n" + output, "MBR2GPT", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
 
                         LoadDiskData();
@@ -2422,9 +2766,7 @@ namespace WinNoDisk
                 {
                     Invoke(new Action(() =>
                     {
-                        Cursor = Cursors.Default;
-                        if (_btnConvertDisk != null) _btnConvertDisk.Enabled = true;
-                        if (_btnConvertInspector != null) _btnConvertInspector.Enabled = true;
+                        SetBusy(false);
 
                         LogText("[ERRO] Falha ao executar MBR2GPT: " + ex.Message);
                         MessageBox.Show("Erro ao executar MBR2GPT: " + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
