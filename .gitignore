@@ -1,0 +1,18 @@
+# Restos de compilação e de editores
+bin/
+obj/
+*.obj
+*.pdb
+*.ilk
+.vs/
+.vscode/
+*.user
+
+# Arquivos do Windows
+Thumbs.db
+Desktop.ini
+
+# Imagens do Windows usadas em testes
+*.iso
+*.wim
+*.esd

@@ -4,7 +4,7 @@
 
 O projeto disponibiliza duas versões prontas para uso:
 1. **Aplicativo Principal (`WinNoDisk.exe`):** Interface visual moderna (Dark Theme) com mapa interativo proporcional de partições (estilo `CDiskLayoutCtrl` do WinToHDD / Gerenciador de Discos), seletor de discos com detecção de barramento (NVMe, SATA, USB), grade detalhada, assistente de reinstalação PreOS e botão de elevação UAC.
-2. **Utilitário de Terminal (`WinNoDiskCLI.exe`):** Utilitário complementar rápido de linha de comando para diagnósticos, scripts e automação.
+2. **Utilitário de Terminal (`WinNoDisk-Terminal.exe`):** Utilitário complementar rápido de linha de comando para diagnósticos, scripts e automação.
 
 ---
 
@@ -29,7 +29,7 @@ WinNoDisk.exe
 ### Opção 2: Linha de Comando (CLI)
 Abra o prompt como Administrador e execute:
 ```cmd
-WinNoDiskCLI.exe
+WinNoDisk-Terminal.exe
 ```
 
 ---
@@ -109,7 +109,7 @@ O WinNoDisk possui agora a aba **"💿 Reinstalar Windows (PreOS)"** com assiste
 ---
 
 ## 🔒 Segurança e Integridade
-- **Execução Obrigatória como Administrador:** Ambos os executáveis (`WinNoDisk.exe` e `WinNoDiskCLI.exe`) possuem o manifesto de aplicação incorporado (`app.manifest`) com `requestedExecutionLevel level="requireAdministrator"`. O Windows exibe nativamente o ícone de escudo do UAC e solicita elevação ao abrir. Se executado por atalhos ou scripts não-elevados, o método `Main()` intercepta e dispara automaticamente a elevação UAC (`runas`), impedindo a execução sem privilégios administrativos.
+- **Execução Obrigatória como Administrador:** Ambos os executáveis (`WinNoDisk.exe` e `WinNoDisk-Terminal.exe`) possuem o manifesto de aplicação incorporado (`src/app.manifest`) com `requestedExecutionLevel level="requireAdministrator"`. O Windows exibe nativamente o ícone de escudo do UAC e solicita elevação ao abrir. Se executado por atalhos ou scripts não-elevados, o método `Main()` intercepta e dispara automaticamente a elevação UAC (`runas`), impedindo a execução sem privilégios administrativos.
 - A aba **🔍 Inspetor de Discos** opera em modo **somente-leitura** para auditoria.
 - A limpeza de disco é estritamente restrita a discos secundários e exige **confirmação tripla** sequencial.
 - A conversão de tabela de partição possui verificação de integridade, bloqueio do sistema ativo GPT e integração com a ferramenta oficial **MBR2GPT**.

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -12,6 +13,9 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: AssemblyTitle("WinNoDisk")]
+[assembly: AssemblyDescription("Instala e reinstala o Windows sem pendrive")]
 
 namespace WinNoDisk
 {
@@ -534,6 +538,10 @@ namespace WinNoDisk
             Width = 1000;
             Height = 720;
             StartPosition = FormStartPosition.CenterScreen;
+            using (Stream icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("WinNoDisk.ico"))
+            {
+                if (icon != null) Icon = new Icon(icon);
+            }
             BackColor = Color.FromArgb(30, 30, 46);
             ForeColor = Color.FromArgb(220, 220, 245);
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);

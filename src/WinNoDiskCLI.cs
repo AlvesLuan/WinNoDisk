@@ -2,10 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+
+[assembly: AssemblyTitle("WinNoDisk Terminal")]
+[assembly: AssemblyDescription("Mostra discos e partições pela linha de comando")]
 
 namespace WinNoDisk
 {
@@ -263,7 +267,7 @@ namespace WinNoDisk
         {
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine(@"===============================================================================");
-            Console.WriteLine(@"   WinNoDisk - Inspetor de Discos, Partições e Barramento v0.1");
+            Console.WriteLine(@"   WinNoDisk - Inspetor de Discos, Partições e Barramento v0.2.0 beta");
             Console.WriteLine(@"   Engenharia Reversa & Implementação Limpa (Baseado no fluxo do WinToHDD)");
             Console.WriteLine(@"===============================================================================");
             Console.ResetColor();
