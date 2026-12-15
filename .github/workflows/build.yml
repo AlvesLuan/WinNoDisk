@@ -1,0 +1,90 @@
+# Compila o WinNoDisk a partir do código público, em uma máquina Windows do GitHub.
+# - A cada envio para a main ou pull request: compila e guarda os .exe como artefato.
+# - Ao enviar uma tag de versão (ex.: v0.2.0-beta): também cria um RASCUNHO de release.
+#   O rascunho só fica público quando alguém o publica manualmente na página de Releases.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Os .exe do repositório são apagados para garantir que o resultado veio desta compilação.
+      - name: Compilar
+        shell: cmd
+        run: |
+          del /q WinNoDisk.exe WinNoDisk-Terminal.exe
+          call .\build.bat
+
+      - name: Conferir os executáveis
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = 'WinNoDisk.exe', 'WinNoDisk-Terminal.exe'
+          foreach ($file in $files) {
+            $info = (Get-Item $file).VersionInfo
+            Write-Host "$file - $($info.FileDescription) $($info.ProductVersion)"
+            if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              $expected = 'v' + $info.ProductVersion.Trim().Replace(' ', '-')
+              if ($env:GITHUB_REF_NAME -ne $expected) {
+                throw "A tag $env:GITHUB_REF_NAME não corresponde à versão do programa ($expected). Ajuste src/AssemblyInfo.cs ou a tag."
+              }
+            }
+          }
+          Get-FileHash $files -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Tee-Object -FilePath SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: WinNoDisk
+          path: |
+            WinNoDisk.exe
+            WinNoDisk-Terminal.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+  rascunho-release:
+    if: github.ref_type == 'tag'
+    needs: compilar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: WinNoDisk
+
+      - name: Criar rascunho da release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notas.md <<'EOF'
+          ## Qual arquivo baixar?
+          - **WinNoDisk.exe**: o aplicativo. É este que a maioria das pessoas quer.
+          - **WinNoDisk-Terminal.exe**: versão de linha de comando, para usuários avançados.
+
+          > **Versão beta.** O programa altera discos e partições. Faça backup e teste antes em uma máquina virtual.
+
+          ## Assinatura digital
+          Estes arquivos ainda **não são assinados**, então o Windows pode exibir um aviso ou bloquear a abertura.
+          O projeto pretende usar a assinatura gratuita da [SignPath Foundation](https://signpath.org/).
+          Veja a [política de assinatura](https://github.com/AlvesLuan/WinNoDisk#code-signing-policy).
+
+          Para conferir se o download está íntegro, compare com o `SHA256SUMS.txt`.
+          EOF
+          gh release create "$TAG" --draft --prerelease --verify-tag --title "WinNoDisk $TAG" --notes-file notas.md \
+            WinNoDisk.exe WinNoDisk-Terminal.exe SHA256SUMS.txt

@@ -115,5 +115,17 @@ O WinNoDisk possui agora a aba **"💿 Reinstalar Windows (PreOS)"** com assiste
 - A conversão de tabela de partição possui verificação de integridade, bloqueio do sistema ativo GPT e integração com a ferramenta oficial **MBR2GPT**.
 - O disco do sistema ativo (`C:`) possui trava lógica inviolável de proteção contra formatação e corrupção acidental.
 
+---
 
+## Code signing policy
 
+> **Status:** as versões atuais **ainda não são assinadas**. O projeto pretende se inscrever no programa gratuito da SignPath Foundation, e esta seção descreve como a assinatura vai funcionar se ele for aprovado.
+>
+> *Current releases are **not signed yet**. The project intends to apply to the SignPath Foundation program; this section describes the policy that will apply if it is accepted.*
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Origem dos arquivos / Build origin:** os executáveis das [Releases](https://github.com/AlvesLuan/WinNoDisk/releases) são compilados pelo [GitHub Actions](https://github.com/AlvesLuan/WinNoDisk/actions) a partir do código público deste repositório. *Release binaries are built by GitHub Actions from the public source code in this repository.*
+- **Autor, revisor e aprovador / Author, reviewer and approver:** [AlvesLuan](https://github.com/AlvesLuan). Cada versão precisa de aprovação manual antes de ser assinada. *Every release requires manual approval before signing.*
+- **Privacidade / Privacy:** o WinNoDisk não coleta nem envia dados. *This program will not transfer any information to other networked systems.*
+- **Alterações no sistema / System changes:** o programa pode apagar discos, mudar partições e alterar a inicialização do Windows, sempre depois de pedir confirmação. *This program can erase disks, change partitions and modify the Windows boot configuration, always after asking for confirmation.*
