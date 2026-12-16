@@ -5,6 +5,9 @@ using System.Reflection;
 [assembly: AssemblyProduct("WinNoDisk")]
 [assembly: AssemblyCompany("AlvesLuan")]
 [assembly: AssemblyCopyright("© 2026 AlvesLuan")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
-[assembly: AssemblyInformationalVersion("0.2.0 beta")]
+
+// Versão do programa: mude as três linhas juntas. O título da janela, o terminal e o nome
+// dos arquivos para download são preenchidos a partir daqui. A tag usa hífen: v0.4.1-beta
+[assembly: AssemblyVersion("0.4.1.0")]
+[assembly: AssemblyFileVersion("0.4.1.0")]
+[assembly: AssemblyInformationalVersion("0.4.1 beta")]

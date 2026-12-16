@@ -314,31 +314,49 @@ namespace WinNoDisk
 
             private PartitionInfo HitTest(int x)
             {
-                if (_currentDisk == null || _currentDisk.Partitions.Count == 0 || _currentDisk.TotalSizeBytes <= 0)
-                    return null;
+                if (_currentDisk == null) return null;
 
-                int availableWidth = Width - 8;
-                long totalSize = _currentDisk.TotalSizeBytes;
+                int[] widths = GetPartitionWidths();
                 int currentX = 4;
-
-                for (int i = 0; i < _currentDisk.Partitions.Count; i++)
+                for (int i = 0; i < widths.Length; i++)
                 {
-                    if (currentX >= Width - 4) break;
+                    if (x >= currentX && x <= currentX + widths[i])
+                        return _currentDisk.Partitions[i];
+                    currentX += widths[i] + 2;
+                }
+                return null;
+            }
 
-                    var p = _currentDisk.Partitions[i];
-                    int partW = (int)((double)p.PartitionLength / totalSize * availableWidth);
-                    if (partW < 35) partW = 35;
+            // Larguras proporcionais ao tamanho, com um mínimo legível. O espaço das partições pequenas
+            // sai das grandes, para que todas caibam na barra.
+            private int[] GetPartitionWidths()
+            {
+                var parts = _currentDisk.Partitions;
+                var widths = new int[parts.Count];
+                if (parts.Count == 0) return widths;
 
-                    if (currentX + partW > Width - 4)
-                        partW = Math.Max(10, (Width - 4) - currentX);
+                int available = Math.Max(parts.Count, Width - 8 - 2 * (parts.Count - 1));
+                int min = Math.Min(35, available / parts.Count);
+                double totalSize = 0;
+                foreach (var part in parts) totalSize += part.PartitionLength;
+                totalSize = Math.Max(1, Math.Max(totalSize, _currentDisk.TotalSizeBytes)); // o tamanho do disco pode vir zerado
 
-                    if (x >= currentX && x <= currentX + partW)
-                        return p;
-
-                    currentX += partW + 2;
+                int used = 0;
+                for (int i = 0; i < widths.Length; i++)
+                {
+                    widths[i] = Math.Max(min, (int)(parts[i].PartitionLength / totalSize * available));
+                    used += widths[i];
                 }
 
-                return null;
+                // Encolhe as maiores, na proporção do que têm acima do mínimo
+                int excess = used - available;
+                if (excess > 0)
+                {
+                    double shrinkable = used - (double)min * widths.Length;
+                    for (int i = 0; i < widths.Length; i++)
+                        widths[i] -= Math.Min(widths[i] - min, (int)Math.Ceiling(excess * (widths[i] - min) / shrinkable));
+                }
+                return widths;
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -369,26 +387,15 @@ namespace WinNoDisk
                     return;
                 }
 
-                int availableWidth = Width - 8;
-                long totalSize = _currentDisk.TotalSizeBytes;
-                if (totalSize <= 0) totalSize = 1;
-
+                int[] widths = GetPartitionWidths();
                 int currentX = 4;
                 int barY = 4;
                 int barH = Height - 8;
 
                 for (int i = 0; i < _currentDisk.Partitions.Count; i++)
                 {
-                    if (currentX >= Width - 4) break;
-
                     var p = _currentDisk.Partitions[i];
-                    int partW = (int)((double)p.PartitionLength / totalSize * availableWidth);
-                    if (partW < 35) partW = 35;
-
-                    if (currentX + partW > Width - 4)
-                        partW = Math.Max(10, (Width - 4) - currentX);
-
-                    if (partW <= 0) break;
+                    int partW = widths[i];
 
                     var rect = new Rectangle(currentX, barY, partW, barH);
                     Color baseColor = p.GetCategoryColor();
@@ -534,9 +541,9 @@ namespace WinNoDisk
 
         private void InitializeComponent()
         {
-            Text = "WinNoDisk - Inspetor e Instalador Autônomo de Windows";
-            Width = 1000;
-            Height = 720;
+            Text = "WinNoDisk " + Application.ProductVersion + " - Inspetor e Instalador Autônomo de Windows";
+            ClientSize = new Size(984, 740);
+            MinimumSize = new Size(960, 480);
             StartPosition = FormStartPosition.CenterScreen;
             using (Stream icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("WinNoDisk.ico"))
             {
@@ -609,6 +616,7 @@ namespace WinNoDisk
                 Padding = new Point(16, 8)
             };
             Controls.Add(_tabControl);
+            _tabControl.BringToFront(); // o cabeçalho reserva seu espaço primeiro; as abas ocupam só o que sobra
 
             _tabInstall = new TabPage("💿 Reinstalar Windows (PreOS)");
             _tabInstall.BackColor = Color.FromArgb(30, 30, 46);
@@ -619,6 +627,11 @@ namespace WinNoDisk
             _tabInspector.BackColor = Color.FromArgb(30, 30, 46);
             _tabInspector.Padding = new Padding(15);
             _tabControl.TabPages.Add(_tabInspector);
+
+            // Tamanho para o qual as abas foram desenhadas: as âncoras dos controles são calculadas a partir dele
+            _tabInspector.Size = new Size(890, 570);
+            _tabInstall.Size = new Size(910, 620);
+            _tabInstall.AutoScroll = true; // telas baixas
 
             SetupInspectorTab();
             SetupInstallTab();

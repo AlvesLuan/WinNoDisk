@@ -1,6 +1,6 @@
 # Compila o WinNoDisk a partir do código público, em uma máquina Windows do GitHub.
 # - A cada envio para a main ou pull request: compila e guarda os .exe como artefato.
-# - Ao enviar uma tag de versão (ex.: v0.2.0-beta): também cria um RASCUNHO de release.
+# - Ao enviar uma tag de versão (ex.: v0.4.1-beta): também cria um RASCUNHO de release.
 #   O rascunho só fica público quando alguém o publica manualmente na página de Releases.
 name: Compilar
 
@@ -27,32 +27,33 @@ jobs:
           del /q WinNoDisk.exe WinNoDisk-Terminal.exe
           call .\build.bat
 
-      - name: Conferir os executáveis
+      # O nome dos arquivos para download leva a versão: WinNoDisk-0.4.1-beta.exe
+      - name: Conferir e nomear os executáveis
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $files = 'WinNoDisk.exe', 'WinNoDisk-Terminal.exe'
+          New-Item -ItemType Directory dist | Out-Null
           foreach ($file in $files) {
             $info = (Get-Item $file).VersionInfo
             Write-Host "$file - $($info.FileDescription) $($info.ProductVersion)"
+            $version = $info.ProductVersion.Trim().Replace(' ', '-')
             if ($env:GITHUB_REF_TYPE -eq 'tag') {
-              $expected = 'v' + $info.ProductVersion.Trim().Replace(' ', '-')
+              $expected = "v$version"
               if ($env:GITHUB_REF_NAME -ne $expected) {
                 throw "A tag $env:GITHUB_REF_NAME não corresponde à versão do programa ($expected). Ajuste src/AssemblyInfo.cs ou a tag."
               }
             }
+            Copy-Item $file "dist/$([IO.Path]::GetFileNameWithoutExtension($file))-$version.exe"
           }
-          Get-FileHash $files -Algorithm SHA256 |
+          Get-FileHash dist/*.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
-            Tee-Object -FilePath SHA256SUMS.txt
+            Tee-Object -FilePath dist/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v7
         with:
           name: WinNoDisk
-          path: |
-            WinNoDisk.exe
-            WinNoDisk-Terminal.exe
-            SHA256SUMS.txt
+          path: dist/
           if-no-files-found: error
 
   rascunho-release:
@@ -74,8 +75,8 @@ jobs:
         run: |
           cat > notas.md <<'EOF'
           ## Qual arquivo baixar?
-          - **WinNoDisk.exe**: o aplicativo. É este que a maioria das pessoas quer.
-          - **WinNoDisk-Terminal.exe**: versão de linha de comando, para usuários avançados.
+          - **WinNoDisk-(versão).exe**: o aplicativo. É este que a maioria das pessoas quer.
+          - **WinNoDisk-Terminal-(versão).exe**: versão de linha de comando, para usuários avançados.
 
           > **Versão beta.** O programa altera discos e partições. Faça backup e teste antes em uma máquina virtual.
 
@@ -87,4 +88,4 @@ jobs:
           Para conferir se o download está íntegro, compare com o `SHA256SUMS.txt`.
           EOF
           gh release create "$TAG" --draft --prerelease --verify-tag --title "WinNoDisk $TAG" --notes-file notas.md \
-            WinNoDisk.exe WinNoDisk-Terminal.exe SHA256SUMS.txt
+            *.exe SHA256SUMS.txt

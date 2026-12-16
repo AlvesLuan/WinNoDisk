@@ -267,7 +267,9 @@ namespace WinNoDisk
         {
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine(@"===============================================================================");
-            Console.WriteLine(@"   WinNoDisk - Inspetor de Discos, Partições e Barramento v0.2.0 beta");
+            var version = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+                Assembly.GetExecutingAssembly(), typeof(AssemblyInformationalVersionAttribute));
+            Console.WriteLine("   WinNoDisk - Inspetor de Discos, Partições e Barramento " + version.InformationalVersion);
             Console.WriteLine(@"   Engenharia Reversa & Implementação Limpa (Baseado no fluxo do WinToHDD)");
             Console.WriteLine(@"===============================================================================");
             Console.ResetColor();
