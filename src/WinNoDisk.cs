@@ -515,7 +515,86 @@ namespace WinNoDisk
         {
             InitializeComponent();
             LoadDiskData();
+
+            _diskWatch = new System.Windows.Forms.Timer { Interval = 1500 };
+            _diskWatch.Tick += (s, e) => RefreshDisksInBackground();
+            FormClosed += (s, e) => _diskWatch.Stop();
         }
+
+        #region Atualização automática da lista de discos
+
+        private const int WM_DEVICECHANGE = 0x0219;
+        private System.Windows.Forms.Timer _diskWatch;
+        private bool _disksLoaded;  // só a primeira carga escolhe um disco sozinha
+        private int _diskListStamp; // muda quando a lista é refeita ou uma operação começa: descarta leituras antigas
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+        // O Windows avisa quando algo é conectado ou removido, em várias mensagens seguidas: espera assentarem.
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_DEVICECHANGE && _diskWatch != null)
+            {
+                _diskWatch.Stop();
+                _diskWatch.Start();
+            }
+        }
+
+        // A lista não pode mudar durante uma operação, com uma confirmação aberta ou enquanto o usuário escolhe um item
+        private bool CanRefreshDisks()
+        {
+            return !_busy && IsWindowEnabled(Handle)
+                && !_cbDisks.DroppedDown && !_cbTargetDisks.DroppedDown
+                && !_cbTargetSystemPart.DroppedDown && !_cbTargetEspPart.DroppedDown;
+        }
+
+        private void RefreshDisksInBackground()
+        {
+            if (!CanRefreshDisks()) return; // o timer continua ligado e tenta de novo
+            _diskWatch.Stop();
+
+            int stamp = _diskListStamp;
+            var reader = new Thread(() =>
+            {
+                try
+                {
+                    var mappings = DiscoverVolumeMappings();
+                    var disks = ScanPhysicalDisks(mappings);
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (stamp != _diskListStamp || !CanRefreshDisks()) { _diskWatch.Start(); return; }
+                        if (GetDiskListSignature(disks) == GetDiskListSignature(_loadedDisks)) return;
+
+                        foreach (var d in disks)
+                            if (!_loadedDisks.Exists(o => IsSameDevice(o, d))) LogText("Disco conectado: " + d);
+                        foreach (var d in _loadedDisks)
+                            if (!disks.Exists(o => IsSameDevice(o, d))) LogText("Disco desconectado: " + d);
+                        ShowDisks(mappings, disks);
+                    }));
+                }
+                catch { } // janela fechada ou disco removido no meio da leitura; o próximo aviso refaz
+            });
+            reader.IsBackground = true;
+            reader.Start();
+        }
+
+        private static string GetDiskListSignature(List<DiskInfo> disks)
+        {
+            var sb = new StringBuilder();
+            foreach (var disk in disks)
+            {
+                sb.Append(disk.DiskNumber).Append('=').Append(GetDiskIdentity(disk));
+                foreach (var part in disk.Partitions)
+                    foreach (var vol in part.Volumes)
+                        sb.Append('|').Append(part.PartitionNumber).Append(vol.DriveLetter);
+                sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        #endregion
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
@@ -1148,6 +1227,7 @@ namespace WinNoDisk
         private void SetBusy(bool busy)
         {
             _busy = busy;
+            _diskListStamp++;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
             Control[] controls =
             {
@@ -1326,7 +1406,10 @@ namespace WinNoDisk
         {
             if (_cbTargetSystemPart.SelectedItem == null)
             {
-                _lblInstallModeInfo.Text = "Selecione a partição destino para determinar o modo.";
+                _lblInstallModeInfo.Text = _cbTargetDisks.SelectedItem == null
+                    ? "Nenhum disco selecionado. Escolha o disco de destino."
+                    : "Selecione a partição destino para determinar o modo.";
+                _btnStartInstall.Text = "🚀 Instalar Windows";
                 _lblInstallModeInfo.ForeColor = Color.FromArgb(241, 196, 15);
                 return;
             }
@@ -1360,6 +1443,11 @@ namespace WinNoDisk
                 _btnStartInstall.Text = string.Format("🚀 Instalar Windows Diretamente na Unidade {0} (Sem Reiniciar)", displayLetter);
             }
         }
+
+        private const string CleanInstallWarning =
+            "INSTALAÇÃO LIMPA\n\n" +
+            "⚠️ Ao final, os programas, as contas e os arquivos pessoais (Área de Trabalho, Documentos, Downloads, Fotos...) " +
+            "dessa unidade serão APAGADOS PARA SEMPRE. Outras pastas criadas na raiz da unidade são mantidas.";
 
         private void OnStartInstallClicked(object sender, EventArgs e)
         {
@@ -1426,7 +1514,7 @@ namespace WinNoDisk
                     sysDrive,
                     selectedEdition.Name,
                     targetDisk.ToString(),
-                    p.KeepOld ? "Preservar arquivos em Windows.old (Recomendado)" : "Instalação Limpa"
+                    p.KeepOld ? "Preservar arquivos em Windows.old (Recomendado)" : CleanInstallWarning
                 );
             }
             else
@@ -1442,11 +1530,13 @@ namespace WinNoDisk
                     targetLetter ?? "Destino",
                     selectedEdition.Name,
                     targetDisk.ToString(),
-                    p.KeepOld ? "Preservar dados anteriores em Windows.old" : "Instalação Limpa"
+                    p.KeepOld ? "Preservar dados anteriores em Windows.old" : CleanInstallWarning
                 );
             }
 
-            if (MessageBox.Show(confirmMsg, "Confirmação de Instalação", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(confirmMsg, "Confirmação de Instalação", MessageBoxButtons.YesNo,
+                    p.KeepOld ? MessageBoxIcon.Question : MessageBoxIcon.Warning,
+                    p.KeepOld ? MessageBoxDefaultButton.Button1 : MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
 
             SetBusy(true);
@@ -1545,11 +1635,22 @@ namespace WinNoDisk
 
             string installFileName = Path.GetFileName(p.InstallImagePath);
             string targetInstallImg = Path.Combine(preOsDir, installFileName);
-            long imageLength = new FileInfo(p.InstallImagePath).Length;
-            bool imageAlreadyCopied = File.Exists(targetInstallImg) && new FileInfo(targetInstallImg).Length == imageLength;
 
-            long required = GetExpandedImageSize(p.Edition) + new FileInfo(p.BootWimPath).Length + 5 * OneGigabyte;
-            if (!imageAlreadyCopied) required += imageLength;
+            // Sobras de tentativas anteriores. A imagem nunca é reaproveitada: uma cópia corrompida tem o mesmo tamanho da boa.
+            foreach (string leftover in Directory.GetDirectories(targetDrive + "\\", "WinNoDisk.falha*"))
+            {
+                if (!Regex.IsMatch(Path.GetFileName(leftover), @"^WinNoDisk\.falha(\.\d+)?$")) continue;
+                worker.ReportProgress(6, "Apagando sobras de uma tentativa anterior em " + leftover + " (pode demorar)...");
+                if (!DeleteTree(leftover)) worker.ReportProgress(6, "[AVISO] Parte das sobras continua em " + leftover);
+            }
+            if (File.Exists(targetInstallImg))
+            {
+                File.SetAttributes(targetInstallImg, FileAttributes.Normal);
+                File.Delete(targetInstallImg);
+            }
+
+            long required = GetExpandedImageSize(p.Edition) + new FileInfo(p.BootWimPath).Length
+                + new FileInfo(p.InstallImagePath).Length + 5 * OneGigabyte;
             EnsureFreeSpace(targetDrive, required);
 
             Directory.CreateDirectory(preOsDir);
@@ -1565,15 +1666,8 @@ namespace WinNoDisk
             string targetBootWim = Path.Combine(preOsDir, "boot.wim");
             CopyFileWithProgress(p.BootWimPath, targetBootWim, worker, 15, 30, "Copiando boot.wim");
 
-            if (!imageAlreadyCopied)
-            {
-                worker.ReportProgress(30, string.Format("[2/5] Copiando imagem do Windows ({0}) para {1}...", installFileName, preOsDir));
-                CopyFileWithProgress(p.InstallImagePath, targetInstallImg, worker, 30, 65, "Copiando " + installFileName);
-            }
-            else
-            {
-                worker.ReportProgress(65, string.Format("Imagem {0} já existe no destino. Cópia ignorada.", installFileName));
-            }
+            worker.ReportProgress(30, string.Format("[2/5] Copiando imagem do Windows ({0}) para {1}...", installFileName, preOsDir));
+            CopyFileWithProgress(p.InstallImagePath, targetInstallImg, worker, 30, 65, "Copiando " + installFileName);
 
             worker.ReportProgress(68, "[3/5] Gerando script de instalação autônoma RunInstall.cmd...");
             File.WriteAllText(Path.Combine(preOsDir, "RunInstall.cmd"),
@@ -1669,7 +1763,6 @@ goto procurar_falha
 mkdir ""%BAD%""
 @VOLTAR@
 rd ""%OLD%"" >nul 2>&1
-rd ""%BAD%"" >nul 2>&1
 if defined ERRO_VOLTA (
     echo [ERRO] Nem tudo voltou ao lugar. Seus arquivos continuam em %OLD%.
     echo Abrindo prompt de comando para recuperacao manual. Digite EXIT para reiniciar.
@@ -1677,6 +1770,10 @@ if defined ERRO_VOLTA (
     wpeutil reboot
     exit /b 1
 )
+echo Apagando os restos da tentativa (pode demorar)...
+call :apagar ""%BAD%""
+if errorlevel 1 echo [AVISO] Parte dos restos ficou em %BAD%.
+del /f /q ""%IMG%"" ""%T%\$WinNoDisk$\boot.wim"" ""%T%\$WinNoDisk$\boot.sdi"" >nul 2>&1
 echo O Windows anterior foi restaurado. Pressione uma tecla para reiniciar.
 pause >nul
 wpeutil reboot
@@ -1691,6 +1788,8 @@ exit /b 1
 
 :guardar
 if not exist ""%T%\%~1"" exit /b 0
+rem O move do cmd nao enxerga pastas ocultas, e ProgramData e sempre oculta.
+attrib -h -s ""%T%\%~1"" >nul 2>&1
 move ""%T%\%~1"" ""%OLD%\"" >nul
 if exist ""%T%\%~1"" goto guardar_erro
 if exist ""%OLD%\%~1"" exit /b 0
@@ -1699,15 +1798,19 @@ echo [ERRO] Nao foi possivel mover %T%\%~1
 exit /b 1
 
 :voltar
-if not exist ""%OLD%\%~1"" exit /b 0
+if not exist ""%OLD%\%~1"" goto voltar_fim
+if exist ""%T%\%~1"" attrib -h -s ""%T%\%~1"" >nul 2>&1
 if exist ""%T%\%~1"" move ""%T%\%~1"" ""%BAD%\"" >nul
 if not exist ""%T%\%~1"" move ""%OLD%\%~1"" ""%T%\"" >nul
 if exist ""%OLD%\%~1"" set ERRO_VOLTA=1
+:voltar_fim
+if /i ""%~1""==""ProgramData"" attrib +h ""%T%\%~1"" >nul 2>&1
 exit /b 0
-";
+
+@APAGAR@";
             var store = new StringBuilder();
             var restore = new StringBuilder();
-            foreach (string folder in keepOld ? KeepOldFolders : CleanInstallFolders)
+            foreach (string folder in WindowsFolders)
             {
                 store.Append("call :guardar \"" + folder + "\"\nif errorlevel 1 goto restaurar\n");
                 restore.Append("call :voltar \"" + folder + "\"\n");
@@ -1717,7 +1820,9 @@ exit /b 0
                 .Replace("@GUARDAR@\n", store.ToString())
                 .Replace("@VOLTAR@\n", restore.ToString())
                 // "rd" sem /s só remove a pasta se ela estiver vazia
-                .Replace("@FINALIZAR@", keepOld ? "rd \"%OLD%\" >nul 2>&1" : "rd /s /q \"%OLD%\" >nul 2>&1")
+                .Replace("@FINALIZAR@", keepOld ? "rd \"%OLD%\" >nul 2>&1"
+                    : "echo Apagando a instalacao anterior (pode demorar)...\ncall :apagar \"%OLD%\"\nif errorlevel 1 echo [AVISO] Parte da instalacao anterior ficou em %OLD%.")
+                .Replace("@APAGAR@", DeleteTreeBatch.Replace("\r\n", "\n"))
                 .Replace("@INDICE@", imageIndex.ToString())
                 .Replace("@IMAGEM@", installFileName);
             return script.Replace("\n", "\r\n"); // o cmd.exe precisa de CRLF para achar os rótulos
@@ -1746,7 +1851,7 @@ exit /b 0
             var moved = new List<string>();
             try
             {
-                foreach (string folder in p.KeepOld ? KeepOldFolders : CleanInstallFolders)
+                foreach (string folder in WindowsFolders)
                 {
                     if (!Directory.Exists(root + folder)) continue;
                     Directory.Move(root + folder, Path.Combine(backupDir, folder));
@@ -1776,8 +1881,8 @@ exit /b 0
             }
             else
             {
-                worker.ReportProgress(95, "Removendo a instalação anterior...");
-                if (!TryDeleteDirectory(backupDir, true))
+                worker.ReportProgress(95, "Apagando a instalação anterior (pode demorar)...");
+                if (!DeleteTree(backupDir))
                     worker.ReportProgress(95, "[AVISO] Parte da instalação anterior não pôde ser apagada e ficou em " + backupDir);
             }
 
@@ -2057,8 +2162,33 @@ exit /b 0
         }
 
         private const long OneGigabyte = 1024L * 1024 * 1024;
-        private static readonly string[] KeepOldFolders = { "Windows", "Program Files", "Program Files (x86)", "Users", "ProgramData" };
-        private static readonly string[] CleanInstallFolders = { "Windows", "Program Files", "Program Files (x86)" };
+        private static readonly string[] WindowsFolders = { "Windows", "Program Files", "Program Files (x86)", "Users", "ProgramData" };
+
+        // Apaga uma pasta inteira, inclusive arquivos do TrustedInstaller. Usada aqui e no script do PreOS.
+        // As junctions saem antes do icacls: ele poderia segui-las e mudar permissões fora da pasta.
+        private const string DeleteTreeBatch = @":apagar
+if not exist ""%~1"" exit /b 0
+rd /s /q ""%~1"" >nul 2>&1
+if not exist ""%~1"" exit /b 0
+for /f ""delims="" %%l in ('dir /s /b /adl ""%~1"" 2^>nul') do rd ""%%l"" >nul 2>&1
+dir /s /b /adl ""%~1"" >nul 2>&1
+if not errorlevel 1 exit /b 1
+icacls ""%~1"" /setowner *S-1-5-32-544 /T /C /L /Q >nul 2>&1
+icacls ""%~1"" /grant *S-1-5-32-544:F /T /C /L /Q >nul 2>&1
+rd /s /q ""%~1"" >nul 2>&1
+if exist ""%~1"" exit /b 1
+exit /b 0
+";
+
+        private static bool DeleteTree(string path)
+        {
+            string script = Path.Combine(Path.GetTempPath(), "winnodisk_" + Guid.NewGuid().ToString("N") + ".cmd");
+            string content = "@echo off\r\ncall :apagar %1\r\nexit /b %errorlevel%\r\n" + DeleteTreeBatch;
+            File.WriteAllText(script, content.Replace("\r\n", "\n").Replace("\n", "\r\n"), Encoding.ASCII);
+            try { RunProcess("cmd.exe", string.Format("/d /c \"\"{0}\" \"{1}\"\"", script, path)); }
+            finally { try { File.Delete(script); } catch { } }
+            return !Directory.Exists(path);
+        }
 
         private static string CreateUniqueDirectory(string basePath)
         {
@@ -2079,7 +2209,7 @@ exit /b 0
             catch { return false; }
         }
 
-        // Devolve as pastas movidas. O que o DISM já tinha criado vai para WinNoDisk.falha; nada é apagado.
+        // Devolve as pastas movidas. O que o DISM já tinha criado vai para WinNoDisk.falha e só é apagado se tudo voltou.
         private static string RestoreBackup(string root, string backupDir, List<string> moved)
         {
             var problems = new List<string>();
@@ -2102,7 +2232,7 @@ exit /b 0
             if (problems.Count > 0)
                 return "Nem tudo voltou ao lugar. Seus arquivos continuam em " + backupDir + ":\n" + string.Join("\n", problems.ToArray());
             string msg = "As pastas anteriores estão de volta ao lugar.";
-            if (failedDir != null) msg += " Os restos da tentativa ficaram em " + failedDir + " e podem ser apagados.";
+            if (failedDir != null && !DeleteTree(failedDir)) msg += " Parte dos restos da tentativa ficou em " + failedDir + ".";
             return msg;
         }
 
@@ -2445,10 +2575,9 @@ exit /b 0
                     sb.AppendLine("online disk noerr");
                     sb.AppendLine("attributes disk clear readonly noerr");
                     sb.AppendLine("clean");
-                    sb.AppendLine("convert gpt");
+                    sb.AppendLine("convert gpt"); // já cria a partição reservada (MSR)
                     sb.AppendLine("create partition efi size=100");
                     sb.AppendLine("format quick fs=fat32 label=\"ESP\"");
-                    sb.AppendLine("create partition msr size=16 noerr");
                     sb.AppendLine("create partition primary");
                     sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
                     sb.AppendLine("assign");
@@ -2472,8 +2601,8 @@ exit /b 0
                                     "O Disco {0} foi completamente limpo e preparado com sucesso!\n\n" +
                                     "Estrutura criada:\n" +
                                     "• Tabela de Partições: GPT\n" +
-                                    "• Partição 1: EFI System Partition (100 MB FAT32)\n" +
-                                    "• Partição 2: Microsoft Reserved (16 MB MSR)\n" +
+                                    "• Partição 1: Microsoft Reserved (16 MB MSR)\n" +
+                                    "• Partição 2: EFI System Partition (100 MB FAT32)\n" +
                                     "• Partição 3: Windows (NTFS com letra de unidade atribuída)\n\n" +
                                     "O disco está 100% pronto para receber a instalação do Windows!",
                                     disk.DiskNumber),
@@ -2670,12 +2799,11 @@ exit /b 0
 
                     if (targetStyle.Equals("GPT", StringComparison.OrdinalIgnoreCase))
                     {
-                        sb.AppendLine("convert gpt");
+                        sb.AppendLine("convert gpt"); // já cria a partição reservada (MSR)
                         if (autoPartition)
                         {
                             sb.AppendLine("create partition efi size=100");
                             sb.AppendLine("format quick fs=fat32 label=\"ESP\"");
-                            sb.AppendLine("create partition msr size=16 noerr");
                             sb.AppendLine("create partition primary");
                             sb.AppendLine("format quick fs=ntfs label=\"Windows\"");
                             sb.AppendLine("assign");
@@ -2709,7 +2837,7 @@ exit /b 0
                             LogText(string.Format("Disco {0} convertido para {1} com sucesso!", disk.DiskNumber, targetStyle));
                             string partMsg = autoPartition
                                 ? (targetStyle == "GPT"
-                                    ? "\n\nEstrutura de partições criada:\n• Partição 1: EFI System Partition (100 MB FAT32)\n• Partição 2: MSR (16 MB)\n• Partição 3: Windows (NTFS com letra de unidade)"
+                                    ? "\n\nEstrutura de partições criada:\n• Partição 1: MSR (16 MB)\n• Partição 2: EFI System Partition (100 MB FAT32)\n• Partição 3: Windows (NTFS com letra de unidade)"
                                     : "\n\nEstrutura de partições criada:\n• Partição 1: Primária Ativa / Bootável (NTFS com letra de unidade)")
                                 : "\n\nO disco foi convertido e mantido como espaço não-alocado (vazio).";
 
@@ -2823,28 +2951,82 @@ exit /b 0
             Cursor = Cursors.WaitCursor;
             try
             {
-                _volumeMappings = DiscoverVolumeMappings();
-                _loadedDisks = ScanPhysicalDisks(_volumeMappings);
-
-                _cbDisks.Items.Clear();
-                _cbTargetDisks.Items.Clear();
-
-                foreach (var d in _loadedDisks)
-                {
-                    _cbDisks.Items.Add(d);
-                    _cbTargetDisks.Items.Add(d);
-                }
-
-                if (_cbDisks.Items.Count > 0)
-                {
-                    _cbDisks.SelectedIndex = 0;
-                    _cbTargetDisks.SelectedIndex = 0;
-                }
+                var mappings = DiscoverVolumeMappings();
+                ShowDisks(mappings, ScanPhysicalDisks(mappings));
             }
             finally
             {
                 Cursor = Cursors.Default;
             }
+        }
+
+        // Refaz as listas mantendo o que o usuário escolheu. Se o disco escolhido sumiu, nada fica selecionado:
+        // pular para o primeiro faria o próximo clique agir no disco do Windows.
+        private void ShowDisks(List<VolumeMapping> mappings, List<DiskInfo> disks)
+        {
+            var inspectedDisk = _cbDisks.SelectedItem as DiskInfo;
+            var targetDisk = _cbTargetDisks.SelectedItem as DiskInfo;
+            var systemPart = GetSelectedPartition(_cbTargetSystemPart);
+            var bootPart = GetSelectedPartition(_cbTargetEspPart);
+
+            _volumeMappings = mappings;
+            _loadedDisks = disks;
+            _diskListStamp++;
+
+            _cbDisks.Items.Clear();
+            _cbTargetDisks.Items.Clear();
+            foreach (var d in disks)
+            {
+                _cbDisks.Items.Add(d);
+                _cbTargetDisks.Items.Add(d);
+            }
+
+            int first = (!_disksLoaded && disks.Count > 0) ? 0 : -1;
+            _disksLoaded = true;
+            _cbDisks.SelectedIndex = inspectedDisk != null ? disks.FindIndex(d => IsSameDevice(d, inspectedDisk)) : first;
+            _cbTargetDisks.SelectedIndex = targetDisk != null ? disks.FindIndex(d => IsSameDevice(d, targetDisk)) : first;
+
+            if (_cbDisks.SelectedIndex < 0)
+            {
+                _lblDiskDetails.Text = "Nenhum disco selecionado.";
+                _partitionBar.SetDisk(null);
+                _lvPartitions.Items.Clear();
+            }
+
+            var newTarget = _cbTargetDisks.SelectedItem as DiskInfo;
+            if (newTarget == null)
+            {
+                _cbTargetSystemPart.Items.Clear();
+                _cbTargetEspPart.Items.Clear();
+                UpdateInstallModeUI();
+            }
+            else if (targetDisk != null && GetDiskIdentity(newTarget) == GetDiskIdentity(targetDisk))
+            {
+                SelectPartition(_cbTargetSystemPart, systemPart);
+                SelectPartition(_cbTargetEspPart, bootPart);
+            }
+        }
+
+        private static PartitionInfo GetSelectedPartition(ComboBox combo)
+        {
+            return combo.SelectedItem == null ? null : ((KeyValuePair<PartitionInfo, string>)combo.SelectedItem).Key;
+        }
+
+        private static void SelectPartition(ComboBox combo, PartitionInfo wanted)
+        {
+            if (wanted == null) return;
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                if (((KeyValuePair<PartitionInfo, string>)combo.Items[i]).Key.StartingOffset == wanted.StartingOffset)
+                    combo.SelectedIndex = i;
+            }
+        }
+
+        // A tabela de partições muda numa limpeza, então compara só o dispositivo
+        private static bool IsSameDevice(DiskInfo a, DiskInfo b)
+        {
+            return a.DiskNumber == b.DiskNumber && a.Product == b.Product
+                && a.SerialNumber == b.SerialNumber && a.TotalSizeBytes == b.TotalSizeBytes;
         }
 
         private void OnDiskSelectionChanged(object sender, EventArgs e)
