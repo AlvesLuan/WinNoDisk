@@ -2185,9 +2185,59 @@ exit /b 0
             string script = Path.Combine(Path.GetTempPath(), "winnodisk_" + Guid.NewGuid().ToString("N") + ".cmd");
             string content = "@echo off\r\ncall :apagar %1\r\nexit /b %errorlevel%\r\n" + DeleteTreeBatch;
             File.WriteAllText(script, content.Replace("\r\n", "\n").Replace("\n", "\r\n"), Encoding.ASCII);
-            try { RunProcess("cmd.exe", string.Format("/d /c \"\"{0}\" \"{1}\"\"", script, path)); }
-            finally { try { File.Delete(script); } catch { } }
+            try
+            {
+                // O icacls herda os privilégios deste processo. No Windows eles vêm desligados até para o
+                // administrador, e sem eles os arquivos do TrustedInstaller não podem ser apagados.
+                SetDeletePrivileges(true);
+                RunProcess("cmd.exe", string.Format("/d /c \"\"{0}\" \"{1}\"\"", script, path));
+            }
+            finally
+            {
+                SetDeletePrivileges(false);
+                try { File.Delete(script); } catch { }
+            }
             return !Directory.Exists(path);
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct TokenPrivilege
+        {
+            public int Count;
+            public long Luid;
+            public int Attributes;
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state, int length, IntPtr previous, IntPtr returnLength);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static void SetDeletePrivileges(bool enable)
+        {
+            const int TOKEN_QUERY = 0x8, TOKEN_ADJUST_PRIVILEGES = 0x20, SE_PRIVILEGE_ENABLED = 0x2;
+            IntPtr token;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, out token)) return;
+            try
+            {
+                foreach (string name in new[] { "SeTakeOwnershipPrivilege", "SeRestorePrivilege", "SeBackupPrivilege" })
+                {
+                    var state = new TokenPrivilege { Count = 1, Attributes = enable ? SE_PRIVILEGE_ENABLED : 0 };
+                    if (LookupPrivilegeValue(null, name, out state.Luid))
+                        AdjustTokenPrivileges(token, false, ref state, 0, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            finally { CloseHandle(token); }
         }
 
         private static string CreateUniqueDirectory(string basePath)
